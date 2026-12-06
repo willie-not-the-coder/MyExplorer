@@ -114,28 +114,21 @@ pub fn add_fallbacks(ctx: &egui::Context, list: Vec<(String, Vec<u8>, u32)>) {
 
 #[cfg(test)]
 mod tests {
-    use super::insert_font;
-    use egui::{FontDefinitions, FontFamily};
+    use super::install_base;
 
     #[test]
-    fn material_icon_families_are_present_in_reinstalled_definitions() {
-        let mut definitions = FontDefinitions::default();
-        insert_font(&mut definitions, egui_material_icons::font_insert());
-        insert_font(&mut definitions, egui_material_icons::font_insert_outlined());
+    fn outlined_icons_render_after_font_reinstallation() {
+        let ctx = egui::Context::default();
+        let icon = egui_material_icons::icons::ICON_DRAFT.outlined();
 
-        let filled = FontFamily::Name(egui_material_icons::FONT_FAMILY.into());
-        let outlined = FontFamily::Name(egui_material_icons::FONT_FAMILY_OUTLINED.into());
-        assert!(definitions
-            .families
-            .get(&filled)
-            .is_some_and(|fonts| fonts.iter().any(|name| name == egui_material_icons::FONT_FAMILY)));
-        assert!(definitions.families.get(&outlined).is_some_and(|fonts| {
-            fonts
-                .iter()
-                .any(|name| name == egui_material_icons::FONT_FAMILY_OUTLINED)
-        }));
-        assert!(definitions
-            .font_data
-            .contains_key(egui_material_icons::FONT_FAMILY_OUTLINED));
+        for _ in 0..2 {
+            install_base(&ctx, crate::settings::FontFamilyChoice::System);
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.label(
+                    egui::RichText::new(icon.codepoint)
+                        .font(egui::FontId::new(18.0, icon.font_family())),
+                );
+            });
+        }
     }
 }
