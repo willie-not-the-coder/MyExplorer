@@ -41,6 +41,11 @@ struct Shell {
     last_appearance: Option<(settings::MaterialMode, settings::CornerStyle, bool)>,
 }
 
+fn persisted_window_size(inner_rect: Option<egui::Rect>, zoom_factor: f32) -> Option<[f32; 2]> {
+    // Viewport dimensions follow egui's zoom; the native window builder does not.
+    inner_rect.map(|rect| [rect.width() * zoom_factor, rect.height() * zoom_factor])
+}
+
 impl eframe::App for Shell {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -102,21 +107,27 @@ impl eframe::App for Shell {
         app.run_cmds(&ctx);
 
         // Remember window size / maximized state.
+        let zoom_factor = ctx.zoom_factor();
         let (size, maximized) = ctx.input(|i| {
             let vp = i.viewport();
             (
-                vp.inner_rect.map(|r| [r.width(), r.height()]),
+                persisted_window_size(vp.inner_rect, zoom_factor),
                 vp.maximized.unwrap_or(false),
             )
         });
         if let Some(size) = size {
             let geo = (size, maximized);
             if self.last_geometry != Some(geo) {
-                if self.last_geometry.is_some() {
-                    if !maximized {
-                        app.s.window_size = Some(size);
-                    }
+                let mut changed = false;
+                if !maximized && app.s.window_size != Some(size) {
+                    app.s.window_size = Some(size);
+                    changed = true;
+                }
+                if app.s.maximized != maximized {
                     app.s.maximized = maximized;
+                    changed = true;
+                }
+                if changed {
                     app.mark_settings_dirty();
                 }
                 self.last_geometry = Some(geo);
@@ -414,7 +425,7 @@ fn native_drag_out(ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
-    use super::start_arg;
+    use super::{persisted_window_size, start_arg};
     use std::path::PathBuf;
 
     fn args(v: &[&str]) -> Vec<std::ffi::OsString> {
@@ -431,5 +442,12 @@ mod tests {
         assert_eq!(start_arg(&args(&["/n", r"/e,C:\x"])), Some(PathBuf::from(r"C:\x")));
         assert_eq!(start_arg(&args(&["/tmp/dir"])), Some(PathBuf::from("/tmp/dir")));
         assert_eq!(start_arg(&args(&["/select,/tmp/a.txt"])), Some(PathBuf::from("/tmp/a.txt")));
+    }
+
+    #[test]
+    fn saved_window_size_is_independent_of_ui_zoom() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0));
+
+        assert_eq!(persisted_window_size(Some(rect), 0.9), Some([900.0, 540.0]));
     }
 }
