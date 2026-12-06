@@ -169,7 +169,7 @@ pub fn show(app: &mut App, ui: &mut Ui, close: &mut bool) -> Option<Job> {
     widgets::section_title(ui, t("Compression level"));
     // Segmented control: equal cells on one row.
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-    ui.painter().rect_stroke(bar, 18, Stroke::new(1.0, p.outline), StrokeKind::Inside);
+    ui.painter().rect_stroke(bar, widgets::ui_radius(18), Stroke::new(1.0, p.outline), StrokeKind::Inside);
     let w = bar.width() / LEVELS as f32;
     for l in 0..LEVELS as u8 {
         let cell = egui::Rect::from_min_size(pos2(bar.min.x + w * l as f32, bar.min.y), vec2(w, bar.height()));

@@ -144,20 +144,29 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
     let editing = app.tabs[ti].address_edit.is_some();
     let bar_radius = widgets::ui_radius(20);
     base_painter.rect_filled(bar, bar_radius, if editing { p.surface_lowest } else { p.surface_high });
+    // Keep the entire path field visually separated from the toolbar at all
+    // scales; the outline is repainted after the hover layer below.
     if editing {
         base_painter.rect_stroke(bar, bar_radius, Stroke::new(2.0, p.primary), StrokeKind::Inside);
         address_editor(app, ui, bar);
         return;
     }
-    // Clip all breadcrumb states to the rounded address surface so hover/drop
-    // pills never paint square corners outside the path bar.
-    let painter = base_painter.with_clip_rect(bar.shrink(0.5));
+    // Give the path field a visible rounded perimeter in every theme. Segment
+    // hover/drop layers are inset from this edge, so they cannot square off the
+    // outer contour.
+    base_painter.rect_stroke(bar, bar_radius, Stroke::new(1.25, p.outline_variant), StrokeKind::Inside);
+    // Clip breadcrumb paint to the inner surface; individual hit targets are
+    // inset vertically and use the same central corner-radius policy.
+    let painter = base_painter.with_clip_rect(bar.shrink(1.0));
 
     // Click on empty space -> edit mode.
     let bg = ui.interact(bar, Id::new("crumb-bg"), Sense::click());
     if bg.hovered() {
         painter.rect_filled(bar, bar_radius, p.hover());
     }
+    // Repaint the rounded perimeter last so custom hover segments never make
+    // the address control appear square at its left/right ends.
+    base_painter.rect_stroke(bar, bar_radius, Stroke::new(1.25, p.outline_variant), StrokeKind::Inside);
     if bg.clicked() {
         let t = &mut app.tabs[ti];
         t.address_edit = Some(

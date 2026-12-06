@@ -225,7 +225,7 @@ pub fn this_pc(app: &mut App, ui: &mut Ui) {
         ui.data_mut(|d| d.insert_temp(id_f, open_f));
         if open_f {
             ui.add_space(4.0);
-            let known: Vec<PathBuf> = crate::fs::known::known_folders().iter().map(|k| k.path.clone()).collect();
+            let known: Vec<PathBuf> = crate::fs::known::known_folders_cached().iter().map(|k| k.path.clone()).collect();
             card_grid(ui, known.len(), 230.0, 64.0, |ui, i, rect| {
                 let pinned = app.pins.iter().any(|x| util::paths_equal(x, &known[i]));
                 folder_card(app, ui, rect, &known[i], t("System Folder"), pinned);

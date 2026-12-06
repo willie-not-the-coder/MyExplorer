@@ -23,6 +23,12 @@ if errorlevel 1 (
   echo ERROR: rustc is required.
   exit /b 1
 )
+where windres >nul 2>nul
+if errorlevel 1 (
+  echo ERROR: MinGW windres is required to embed the MyExplorer icon and manifest.
+  echo Install mingw-w64-x86_64-binutils or run the GitHub Actions MSYS2 setup step.
+  exit /b 1
+)
 
 if not exist "rust\material-engine\Cargo.lock" (
   echo [0/3] Resolving Rust dependency versions and creating Cargo.lock...

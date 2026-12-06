@@ -50,7 +50,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ui.label(egui::RichText::new(s).font(small.clone()).color(col));
         }
     } else if matches!(tab.loc, Location::ThisPc) {
-        let n = app.drives.len() + crate::fs::known::known_folders().len();
+        let n = app.drives.len() + crate::fs::known::known_folders_cached().len();
         ui.label(egui::RichText::new(format!("{} {}", n, t("items"))).font(small.clone()).color(col));
     }
 

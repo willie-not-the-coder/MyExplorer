@@ -1,5 +1,5 @@
-# MyExplorer build status
+# Build status
 
-BUILD_PATCH04 follows the successful BUILD_PATCH03 CI compile. It reduces redundant native window-compositor calls, fixes the theme/style cache so radius and material changes apply consistently to standard widgets, reinforces rounded path/search/button/selection surfaces, and adds persistent startup/panic diagnostics. The provided `logs_patch03.zip` has no application runtime crash trace, so Windows launch stability still requires confirmation on the target machine.
+BUILD_PATCH05 source updates are packaged. The GitHub Actions build should compile the Windows PE resource step (requires the configured MinGW `windres` tool). CI compilation, unit tests and packaging are not proof of interactive Windows startup; collect `%LOCALAPPDATA%\MyExplorer\logs\startup.log` after launching the executable to diagnose any remaining host-specific exit.
 
-See `BUILD-PATCH04.md` for scope, evidence limitations and the next diagnostic step.
+BUILD_PATCH05 also removes startup-time known-folder discovery from UI rendering and avoids synchronous metadata probes for restored/command-line paths. Windows runtime launch must still be tested on the affected system.

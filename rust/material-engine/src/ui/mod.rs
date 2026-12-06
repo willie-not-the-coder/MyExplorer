@@ -91,8 +91,12 @@ pub fn root(app: &mut App, ui: &mut Ui) {
         }))
         .show(ui, |ui| {
             let r = ui.max_rect();
-            ui.painter().rect_filled(r, widgets::ui_radius(16), p.card);
-            let mut inner = r.shrink2(egui::vec2(2.0, 6.0));
+            ui.painter().rect_filled(r, widgets::ui_radius(18), p.card);
+            ui.painter().rect_stroke(r, widgets::ui_radius(18), egui::Stroke::new(1.0, p.outline_variant.gamma_multiply(0.65)), egui::StrokeKind::Inside);
+            // Reserve a visible gutter around the rounded card. Row selections
+            // and editor surfaces are clipped to this inner rectangle rather
+            // than painting square ends over the card's curved corners.
+            let mut inner = r.shrink2(egui::vec2(8.0, 8.0));
             // Search results: options and deep search progress above the view.
             let splitting = app.s.split_mode != crate::settings::SplitMode::Off;
             let sp_h = if splitting { 0.0 } else { searchpanel::height(app) };
@@ -110,7 +114,7 @@ pub fn root(app: &mut App, ui: &mut Ui) {
                         .max_rect(inner)
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
-                child.set_clip_rect(r.shrink(1.0));
+                child.set_clip_rect(r.shrink(8.0));
                 content::ctrl_wheel(app, &child);
                 content::show(app, &mut child);
                 findbar::show(app, ui.ctx(), r);

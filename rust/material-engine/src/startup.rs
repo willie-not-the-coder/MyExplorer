@@ -31,7 +31,11 @@ fn resolve_log_file() -> PathBuf {
             }
         }
     }
-    std::env::temp_dir().join("MyExplorer-startup-fallback.log")
+    let fallback = std::env::temp_dir().join("MyExplorer").join("logs").join("startup.log");
+    if let Some(parent) = fallback.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    fallback
 }
 
 /// Append a timestamped startup/runtime event. Errors are deliberately ignored:

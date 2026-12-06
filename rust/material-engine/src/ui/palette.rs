@@ -367,7 +367,7 @@ fn places(app: &App) -> Vec<Item> {
         });
     }
     let mut seen: Vec<PathBuf> = app.s.favorites.iter().map(|f| f.path.clone()).collect();
-    for k in crate::fs::known::known_folders() {
+    for k in crate::fs::known::known_folders_cached() {
         if !seen.contains(&k.path) {
             seen.push(k.path.clone());
             v.push(Item {

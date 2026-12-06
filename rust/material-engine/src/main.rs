@@ -67,10 +67,16 @@ impl eframe::App for Shell {
             // SetWindowCompositionAttribute/DWM calls are native window mutations,
             // not frame operations. Repeating them at 60-144 Hz can stall or
             // destabilize borderless windows on some Windows/GPU combinations.
-            if self.window_handle_set && self.last_appearance != Some(appearance) {
+            if self.window_handle_set && app.first_frame_done && self.last_appearance != Some(appearance) {
+                // Do not mutate DWM/User32 composition attributes while eframe
+                // is creating and painting the first frame. The first window
+                // is visible before custom material effects are applied.
+                startup::log("native window appearance: apply begin");
                 platform::apply_window_appearance(appearance.0, appearance.1, appearance.2);
                 self.last_appearance = Some(appearance);
-                startup::log(format!("window appearance applied: {:?}/{:?}/dark={}", appearance.0, appearance.1, appearance.2));
+                startup::log(format!("native window appearance: applied {:?}/{:?}/dark={}", appearance.0, appearance.1, appearance.2));
+            } else if self.window_handle_set && !app.first_frame_done {
+                ctx.request_repaint_after(Duration::from_millis(120));
             }
         }
         ui::widgets::set_pal(app.pal, app.s.corner_style);
@@ -191,6 +197,19 @@ impl eframe::App for Shell {
 
 /// The window/taskbar icon, drawn procedurally (no asset files needed).
 fn app_icon() -> egui::IconData {
+    // Use the same multi-resolution artwork embedded into the PE resources by
+    // build.rs, so taskbar/window identity matches the file and shortcut icon.
+    const PRODUCT_ICO: &[u8] = include_bytes!("../../../res/MyExplorer.ico");
+    if let Ok(decoded) = image::load_from_memory_with_format(PRODUCT_ICO, image::ImageFormat::Ico) {
+        let rgba = decoded.into_rgba8();
+        startup::log(format!("window icon decoded from bundled ICO: {}x{}", rgba.width(), rgba.height()));
+        return egui::IconData {
+            width: rgba.width(),
+            height: rgba.height(),
+            rgba: rgba.into_raw(),
+        };
+    }
+    startup::log("product ICO could not be decoded; using the procedural fallback icon");
     let n = 64usize;
     let mut rgba = vec![0u8; n * n * 4];
     let inside_round = |x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32| -> bool {
@@ -254,10 +273,28 @@ fn start_arg(args: &[std::ffi::OsString]) -> Option<PathBuf> {
     None
 }
 
+#[cfg(windows)]
+fn set_windows_app_user_model_id() {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+
+    let app_id: Vec<u16> = "MyExplorer.Desktop".encode_utf16().chain(std::iter::once(0)).collect();
+    // AppUserModelID controls taskbar grouping and which installed product icon
+    // Windows associates with this process. Keep it identical across portable
+    // and installed launches to avoid a blank/generic taskbar tile.
+    match unsafe { SetCurrentProcessExplicitAppUserModelID(PCWSTR::from_raw(app_id.as_ptr())) } {
+        Ok(()) => startup::log("Windows AppUserModelID set to MyExplorer.Desktop"),
+        Err(error) => startup::log(format!("could not set Windows AppUserModelID: {error}")),
+    }
+}
+
 fn main() -> eframe::Result {
     startup::install_panic_hook();
+    #[cfg(windows)]
+    set_windows_app_user_model_id();
     startup::log(format!("process start; version={}; args_count={}", env!("CARGO_PKG_VERSION"), std::env::args_os().count()));
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    startup::log(format!("executable={:?}; current_dir={:?}", std::env::current_exe().ok(), std::env::current_dir().ok()));
     // Elevated helper (default file manager for every user): do it and exit.
     let str_args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     if let Some(code) = platform::elevated_entry(&str_args) {
@@ -302,15 +339,22 @@ fn main() -> eframe::Result {
             eprintln!("database unavailable: {e}");
         }
     }
+    let settings_started = std::time::Instant::now();
     let s = settings::Settings::load();
+    startup::log(format!("settings load completed in {:?}; corner_style={:?}; material={:?}", settings_started.elapsed(), s.corner_style, s.material));
     let size = s.window_size.unwrap_or([1280.0, 780.0]);
+    // Solid mode does not need a layered/transparent HWND. Creating a normal
+    // opaque window by default avoids the fragile alpha path on some Windows
+    // graphics drivers; Glass/Acrylic still opt into transparency.
+    let transparent_window = s.material != settings::MaterialMode::Solid;
+    startup::log(format!("window creation config: transparent={transparent_window}; material={:?}", s.material));
     let viewport = egui::ViewportBuilder::default()
         .with_title("MyExplorer")
-        .with_app_id("MyExplorer")
+        .with_app_id("MyExplorer.Desktop")
         .with_inner_size(size)
         .with_min_inner_size([680.0, 420.0])
         .with_decorations(false)
-        .with_transparent(true)
+        .with_transparent(transparent_window)
         .with_maximized(s.maximized)
         .with_drag_and_drop(true)
         .with_icon(app_icon());
@@ -327,7 +371,7 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             startup::log("eframe creation callback entered");
             let app_started = std::time::Instant::now();
-            let app = app::App::new(&cc.egui_ctx, start);
+            let app = app::App::new(&cc.egui_ctx, start, s);
             startup::log(format!("App::new completed in {:?}", app_started.elapsed()));
             Ok(Box::new(Shell {
                 app,

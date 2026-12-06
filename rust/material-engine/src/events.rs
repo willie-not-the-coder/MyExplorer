@@ -79,6 +79,11 @@ pub enum AppEvent {
         entries: Vec<FileEntry>,
     },
     Fonts(Vec<(String, Vec<u8>, u32)>),
+    /// Non-blocking startup snapshot loaded from SQLite after the first window frame.
+    DbStartupData { pins: Vec<String>, recent: Vec<crate::db::RecentItem>, thumb_count: i64, jobs: Vec<crate::db::Job> },
+    /// Shell/command-line start path resolved on a worker so UNC paths cannot
+    /// delay creation of the initial native window.
+    StartupPathResolved { folder: PathBuf, select: Option<PathBuf> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

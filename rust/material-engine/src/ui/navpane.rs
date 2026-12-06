@@ -157,7 +157,8 @@ fn favorites(app: &mut App, ui: &mut Ui) {
     let favs = app.s.favorites.clone();
     for (i, f) in favs.iter().enumerate() {
         let color = Color32::from_rgb(f.color[0], f.color[1], f.color[2]);
-        let is_dir = f.path.is_dir();
+        let is_dir = crate::fs::known::is_dir_cached(&f.path)
+            .unwrap_or_else(|| !crate::archive::is_archive(&f.path));
         let loc = if is_dir {
             Location::Folder(f.path.clone())
         } else if crate::archive::is_archive(&f.path) {

@@ -82,6 +82,7 @@ pub fn icon_by_name(name: &str) -> Icon {
 pub fn make_favorite(path: &Path) -> Favorite {
     let label = crate::fs::known::display_name_for(path).unwrap_or_else(|| util::file_name_of(path));
     let is_dir = path.is_dir();
+    crate::fs::known::remember_path_kind(path, is_dir);
     let icon = if let Some(k) = crate::fs::known::kind_of(path) {
         match k {
             crate::fs::known::KnownKind::Desktop => "desktop",

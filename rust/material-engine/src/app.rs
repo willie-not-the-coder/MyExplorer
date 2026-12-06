@@ -221,14 +221,16 @@ fn next_req() -> u64 {
 static NEXT_PROPS: AtomicU64 = AtomicU64::new(1);
 
 impl App {
-    pub fn new(ctx: &egui::Context, start: Option<PathBuf>) -> App {
+    pub fn new(ctx: &egui::Context, start: Option<PathBuf>, s: Settings) -> App {
         let startup_started = Instant::now();
         crate::startup::log("App::new: begin");
         crate::events::set_context(ctx.clone());
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        crate::startup::log("App::new: loading saved settings");
-        let s = Settings::load();
-        crate::startup::log(format!("App::new: settings loaded in {:?}", startup_started.elapsed()));
+        // Settings were loaded once before native window creation so their
+        // geometry/theme can configure the viewport. Reuse that parsed value;
+        // querying and deserializing the same SQLite row again only adds startup
+        // work and can contend with the writer on portable/network locations.
+        crate::startup::log("App::new: reusing preloaded settings");
         crate::model::set_display_flags(s.show_drive_letters, s.show_protected_os);
         crate::fs::ops::set_options(s.copy_options());
         crate::search::set_options(s.search_use_index, s.search_system_dirs);
@@ -239,15 +241,18 @@ impl App {
         crate::thumbs::init();
         crate::startup::log("App::new: thumbnail worker initialized");
         crate::fs::drives::refresh_async();
-        crate::startup::log("App::new: drive refresh dispatched");
+        crate::fs::known::initialize_async();
+        crate::fs::known::classify_paths_async(s.favorites.iter().map(|favorite| favorite.path.clone()).collect());
+        crate::startup::log("App::new: drive and known-folder refresh dispatched asynchronously");
         crate::index::set_max_bytes((s.index_max_mb as usize).saturating_mul(1 << 20));
         crate::index::configure(s.index_roots.clone());
         crate::startup::log("App::new: index configuration dispatched");
 
-        let pins = match db::get_pins() {
-            Some(p) if db::has_pins_table_rows() => p.into_iter().map(PathBuf::from).collect(),
-            _ => crate::fs::known::known_folders().iter().map(|k| k.path.clone()).collect(),
-        };
+        // Pins, recents, known-folder discovery, cache counts and resumable
+        // jobs are hydrated from DbStartupData after the first frame. Resolving
+        // redirected known folders or querying an old SQLite cache must never
+        // hold up creation of the main window.
+        let pins = Vec::new();
 
         let mut app = App {
             pal: theme::palette([0x0B, 0x57, 0xD0], false),
@@ -287,26 +292,16 @@ impl App {
         app.apply_theme(ctx);
         crate::startup::log("App::new: base application state and theme initialized");
 
-        // Initial tabs: command line path, else restored session, else Home.
+        // Initial tabs: restored session, else Home. A command-line path is
+        // resolved by a worker after the native window starts: metadata checks
+        // on UNC or redirected paths can take seconds when a server is offline.
+        let startup_path = start.map(|p| util::expand_user_path(&p.to_string_lossy()));
         let mut locs: Vec<Location> = Vec::new();
-        let mut select_start: Option<PathBuf> = None;
-        if let Some(p) = start {
-            let p = util::expand_user_path(&p.to_string_lossy());
-            if p.is_dir() {
-                locs.push(Location::Folder(p));
-            } else if let (true, Some(parent)) = (p.is_file(), p.parent()) {
-                // A file ("Show in folder", /select): open its folder, select it.
-                locs.push(Location::Folder(parent.to_path_buf()));
-                select_start = Some(p.clone());
-            }
-        }
-        if locs.is_empty() && app.s.restore_tabs {
+        if startup_path.is_none() && app.s.restore_tabs {
             for k in &app.s.tabs {
-                let l = Location::from_key(k);
-                match &l {
-                    Location::Folder(p) if !p.is_dir() => continue,
-                    _ => locs.push(l),
-                }
+                // Never probe Path::is_dir during window construction. Invalid
+                // and disconnected paths are handled by the async lister.
+                locs.push(Location::from_key(k));
             }
         }
         if locs.is_empty() {
@@ -329,12 +324,25 @@ impl App {
             app.s.split_right_tab = Some(right);
             app.s.split_ratio = app.s.split_ratio.clamp(0.25, 0.75);
         }
-        if let (Some(sel), Some(t)) = (select_start, app.tabs.first_mut()) {
-            t.select_after_load = vec![sel];
+        if let Some(path) = startup_path {
+            std::thread::Builder::new()
+                .name("startup-path-resolve".into())
+                .spawn(move || {
+                    let metadata = std::fs::metadata(&path);
+                    let (folder, select) = match metadata {
+                        Ok(metadata) if metadata.is_dir() => (path, None),
+                        Ok(_) => match path.parent() {
+                            Some(parent) => (parent.to_path_buf(), Some(path)),
+                            None => (path, None),
+                        },
+                        Err(_) => (path, None),
+                    };
+                    crate::events::emit(AppEvent::StartupPathResolved { folder, select });
+                })
+                .map_err(|error| crate::startup::log(format!("could not spawn startup path resolver: {error}")))
+                .ok();
         }
-        app.recent = db::get_recent(40);
-        app.thumb_count = db::thumb_count();
-        crate::startup::log("App::new: recent items and cache count loaded");
+        crate::startup::log("App::new: initial folder state ready; filesystem paths and SQLite lists will hydrate asynchronously");
         crate::updater::cleanup();
         // Default file manager: follow the exe if it moved.
         // (Per user only: the machine-wide registration needs elevation.)
@@ -350,12 +358,6 @@ impl App {
             app.s.update_last_check = util::now_unix();
             app.mark_settings_dirty();
             crate::updater::check(false, app.s.update_prereleases, Duration::from_secs(8));
-        }
-        if app.s.copy_resume && app.s.copy_engine == crate::settings::CopyEngine::Builtin {
-            let jobs = crate::fs::ops::resumable_jobs();
-            if !jobs.is_empty() {
-                app.dialog = Some(Dialog::ResumeJobs(jobs));
-            }
         }
         crate::startup::log(format!("App::new: completed in {:?}", startup_started.elapsed()));
         app
@@ -706,7 +708,7 @@ impl App {
                 list_trash(tab, req);
             }
             Location::Home => {
-                self.recent = db::get_recent(40);
+                self.recent.clear();
             }
             Location::ThisPc => {
                 crate::fs::drives::refresh_async();
@@ -760,7 +762,8 @@ impl App {
                 });
             }
             Location::Home => {
-                self.recent = db::get_recent(40);
+                self.recent.clear();
+                db::schedule_startup_snapshot(Duration::ZERO);
             }
             Location::ThisPc => crate::fs::drives::refresh_async(),
             loc => {
@@ -1148,6 +1151,27 @@ impl App {
                 AppEvent::ExplorerPins(res) => self.import_explorer_pins(res),
                 AppEvent::Quick { req, entries } => crate::ui::palette::on_results(self, req, entries),
                 AppEvent::Fonts(list) => crate::ui::fonts::add_fallbacks(ctx, list),
+                AppEvent::DbStartupData { pins, recent, thumb_count, jobs } => {
+                    self.pins = pins.into_iter().map(PathBuf::from).collect();
+                    self.recent = recent;
+                    self.thumb_count = thumb_count.max(0);
+                    if self.s.copy_resume
+                        && self.s.copy_engine == crate::settings::CopyEngine::Builtin
+                        && self.dialog.is_none()
+                        && !jobs.is_empty()
+                    {
+                        self.dialog = Some(Dialog::ResumeJobs(jobs));
+                    }
+                }
+                AppEvent::StartupPathResolved { folder, select } => {
+                    let ti = self.active.min(self.tabs.len().saturating_sub(1));
+                    if !self.tabs.is_empty() {
+                        self.load(ti, Location::Folder(folder));
+                        if let Some(path) = select {
+                            self.tabs[ti].select_after_load = vec![path];
+                        }
+                    }
+                }
             }
         }
 

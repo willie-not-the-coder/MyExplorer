@@ -271,7 +271,7 @@ impl Default for Settings {
             split_left_tab: None,
             split_right_tab: None,
             split_ratio: 0.5,
-            corner_style: CornerStyle::Default,
+            corner_style: CornerStyle::Rounded,
             material: MaterialMode::Solid,
             restore_tabs: true,
             favorites: Vec::new(),

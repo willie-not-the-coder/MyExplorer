@@ -40,8 +40,8 @@ Source: "..\build\MyExplorer-portable.exe"; DestDir: "{app}"; DestName: "MyExplo
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\MyExplorer"; Filename: "{app}\MyExplorer-portable.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\MyExplorer"; Filename: "{app}\MyExplorer-portable.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\MyExplorer"; Filename: "{app}\MyExplorer-portable.exe"; WorkingDir: "{app}"; IconFilename: "{app}\MyExplorer-portable.exe"; AppUserModelID: "MyExplorer.Desktop"
+Name: "{autodesktop}\MyExplorer"; Filename: "{app}\MyExplorer-portable.exe"; WorkingDir: "{app}"; IconFilename: "{app}\MyExplorer-portable.exe"; AppUserModelID: "MyExplorer.Desktop"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\MyExplorer-portable.exe"; Parameters: "--set-default"; Flags: runhidden waituntilterminated; Tasks: defaultfolderhandler; StatusMsg: "Registering MyExplorer as the per-user folder and drive handler..."

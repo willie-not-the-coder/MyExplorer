@@ -59,8 +59,8 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
         }
     }
 
-    show_pane(app, ui, a, left);
-    show_pane(app, ui, b, right);
+    show_pane(app, ui, a, left, focused == left);
+    show_pane(app, ui, b, right, focused == right);
     let response = ui.interact(sash, Id::new("myexplorer-split-sash"), Sense::click_and_drag());
     if response.hovered() || response.dragged() {
         ui.painter().rect_filled(sash, 2, p.primary.gamma_multiply(0.45));
@@ -81,18 +81,29 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect) {
             }
         }
     }
-    ui.painter().rect_stroke(a, widgets::ui_radius(12), Stroke::new(1.0, p.outline_variant), StrokeKind::Inside);
-    ui.painter().rect_stroke(b, widgets::ui_radius(12), Stroke::new(1.0, p.outline_variant), StrokeKind::Inside);
+    ui.painter().rect_stroke(a, widgets::ui_radius(18), Stroke::new(1.0, p.outline_variant), StrokeKind::Inside);
+    ui.painter().rect_stroke(b, widgets::ui_radius(18), Stroke::new(1.0, p.outline_variant), StrokeKind::Inside);
     app.active = focused;
 }
 
-fn show_pane(app: &mut App, ui: &mut Ui, pane: Rect, index: usize) {
+fn show_pane(app: &mut App, ui: &mut Ui, pane: Rect, index: usize, active_pane: bool) {
     if index >= app.tabs.len() { return; }
     let tab_id = app.tabs[index].id;
     ui.push_id(("split-pane", tab_id), |ui| {
         let p = app.pal;
-        ui.painter().rect_filled(pane, widgets::ui_radius(12), p.card);
-        let inner = pane.shrink2(vec2(2.0, 5.0));
+        let pane_radius = widgets::ui_radius(20);
+        ui.painter().rect_filled(pane, pane_radius, p.card);
+        // The active split pane now has a clear, rounded focus contour; both
+        // panes still use the same corner policy and inset content clip.
+        let pane_stroke = if active_pane {
+            Stroke::new(2.0, p.primary)
+        } else {
+            Stroke::new(1.0, p.outline_variant.gamma_multiply(0.8))
+        };
+        ui.painter().rect_stroke(pane, pane_radius, pane_stroke, StrokeKind::Inside);
+        // Leave a gutter so selection fills and scrollbars do not cover the
+        // rounded outline at the corners of either pane.
+        let inner = pane.shrink2(vec2(8.0, 8.0));
         app.active = index;
         let search_h = super::searchpanel::height(app);
         let mut content_rect = inner;
@@ -107,7 +118,7 @@ fn show_pane(app: &mut App, ui: &mut Ui, pane: Rect, index: usize) {
                 .max_rect(content_rect)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        child.set_clip_rect(pane.shrink(1.0));
+        child.set_clip_rect(pane.shrink(8.0));
         super::content::ctrl_wheel(app, &child);
         super::content::show(app, &mut child);
         super::findbar::show(app, ui.ctx(), pane);

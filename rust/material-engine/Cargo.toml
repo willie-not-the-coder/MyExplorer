@@ -69,3 +69,6 @@ codegen-units = 1
 lto = "fat"
 panic = "abort"
 strip = "symbols"
+
+[build-dependencies]
+winres = "0.1.12"

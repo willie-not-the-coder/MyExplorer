@@ -614,26 +614,31 @@ pub fn apply_window_appearance(
     let raw = MAIN_HWND.load(Ordering::Relaxed);
     if raw == 0 { return; }
     let hwnd = HWND(raw as *mut core::ffi::c_void);
-    let (state, alpha, rgb) = match material {
-        crate::settings::MaterialMode::Solid => (0, 255u32, if dark { 0x000000u32 } else { 0xFFFFFFu32 }),
-        crate::settings::MaterialMode::Glass => (3, if dark { 120 } else { 200 }, if dark { 0x000000u32 } else { 0xFFFFFFu32 }),
-        crate::settings::MaterialMode::Acrylic => (4, if dark { 120 } else { 200 }, if dark { 0x000000u32 } else { 0xFFFFFFu32 }),
-    };
-    let color = (alpha << 24) | ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
-    let mut policy = AccentPolicy { accent_state: state, accent_flags: 2, gradient_color: color, animation_id: 0 };
-    let mut data = WindowCompositionAttributeData {
-        attribute: 19, // WCA_ACCENT_POLICY
-        data: &mut policy as *mut _ as *mut core::ffi::c_void,
-        size: std::mem::size_of::<AccentPolicy>(),
-    };
     unsafe {
-        // This API is exported by user32.dll but has no import-library entry.
-        // Resolve it dynamically so MinGW/MSVC linkers do not fail at link time.
-        if let Ok(module) = windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR(HSTRING::from("user32.dll").as_ptr())) {
-            if let Some(raw) = windows::Win32::System::LibraryLoader::GetProcAddress(module, s!("SetWindowCompositionAttribute")) {
-                type SetWindowCompositionAttributeFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> i32;
-                let call: SetWindowCompositionAttributeFn = std::mem::transmute(raw);
-                let _ = call(hwnd, &mut data);
+        // Solid is the stable opaque HWND path; it needs only the documented
+        // DWM corner preference. Call the legacy accent API only for an
+        // explicitly selected Glass/Acrylic material.
+        if material != crate::settings::MaterialMode::Solid {
+            let (state, alpha, rgb) = match material {
+                crate::settings::MaterialMode::Solid => unreachable!(),
+                crate::settings::MaterialMode::Glass => (3, if dark { 120 } else { 200 }, if dark { 0x000000u32 } else { 0xFFFFFFu32 }),
+                crate::settings::MaterialMode::Acrylic => (4, if dark { 120 } else { 200 }, if dark { 0x000000u32 } else { 0xFFFFFFu32 }),
+            };
+            let color = (alpha << 24) | ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
+            let mut policy = AccentPolicy { accent_state: state, accent_flags: 2, gradient_color: color, animation_id: 0 };
+            let mut data = WindowCompositionAttributeData {
+                attribute: 19, // WCA_ACCENT_POLICY
+                data: &mut policy as *mut _ as *mut core::ffi::c_void,
+                size: std::mem::size_of::<AccentPolicy>(),
+            };
+            // This API is exported by user32.dll but has no import-library entry.
+            // Resolve it dynamically so MinGW/MSVC linkers do not fail at link time.
+            if let Ok(module) = windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR(HSTRING::from("user32.dll").as_ptr())) {
+                if let Some(raw) = windows::Win32::System::LibraryLoader::GetProcAddress(module, s!("SetWindowCompositionAttribute")) {
+                    type SetWindowCompositionAttributeFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> i32;
+                    let call: SetWindowCompositionAttributeFn = std::mem::transmute(raw);
+                    let _ = call(hwnd, &mut data);
+                }
             }
         }
         let pref = match corners {

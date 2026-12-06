@@ -14,7 +14,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let rect = ui.max_rect();
     // Claim the full panel so egui keeps its width (it sizes panels to their content).
     ui.expand_to_include_rect(rect);
-    ui.painter().rect_filled(rect, widgets::ui_radius(16), p.card);
+    let radius = widgets::ui_radius(18);
+    ui.painter().rect_filled(rect, radius, p.card);
+    ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.0, p.outline_variant.gamma_multiply(0.7)), egui::StrokeKind::Inside);
     let inner = rect.shrink(16.0);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
     let ui = &mut child;

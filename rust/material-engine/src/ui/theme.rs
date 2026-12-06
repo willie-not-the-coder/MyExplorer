@@ -251,13 +251,47 @@ pub fn body(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }
 
-pub fn corner_radius(style: crate::settings::CornerStyle, rounded: u8) -> u8 {
+fn corner_radius_for_windows(
+    style: crate::settings::CornerStyle,
+    requested: u8,
+    windows_11_or_later: bool,
+) -> u8 {
     match style {
+        // Default follows the actual Windows baseline: Windows 11 has
+        // rounded surfaces, while Windows 10 uses square native corners.
         crate::settings::CornerStyle::Default => {
-            if crate::platform::is_windows_11_or_later() { 10 } else { 2 }
-        },
-        crate::settings::CornerStyle::Rounded => rounded,
-        crate::settings::CornerStyle::Square => 2,
+            if windows_11_or_later { requested.clamp(8, 12) } else { 0 }
+        }
+        // Rounded is an explicit cross-version override. Keep a visibly soft
+        // radius for small controls, rows and inputs as well as large surfaces.
+        crate::settings::CornerStyle::Rounded => requested.saturating_add(8).max(12).min(24),
+        crate::settings::CornerStyle::Square => 0,
+    }
+}
+
+pub fn corner_radius(style: crate::settings::CornerStyle, requested: u8) -> u8 {
+    corner_radius_for_windows(style, requested, crate::platform::is_windows_11_or_later())
+}
+
+#[cfg(test)]
+mod corner_radius_tests {
+    #[test]
+    fn explicit_rounded_mode_boosts_small_control_radii() {
+        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Rounded, 4, false), 12);
+        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Rounded, 6, true), 14);
+        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Rounded, 16, false), 24);
+    }
+
+    #[test]
+    fn default_follows_windows_version() {
+        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Default, 20, false), 0);
+        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Default, 20, true), 12);
+    }
+
+    #[test]
+    fn square_mode_is_truly_square_on_every_version() {
+        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Square, 20, false), 0);
+        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Square, 20, true), 0);
     }
 }
 

@@ -36,6 +36,9 @@ required_files = [
     "README.md",
     "BUILD-STATUS.md",
     "rust/material-engine/Cargo.toml",
+    "rust/material-engine/build.rs",
+    "res/MyExplorer.ico",
+    "res/MyExplorer.manifest",
     "rust/material-engine/src/main.rs",
     "rust/material-engine/src/startup.rs",
     "rust/material-engine/src/app.rs",
@@ -67,6 +70,7 @@ for name in required_files:
     require((ROOT / name).is_file(), f"Missing required file: {name}")
 
 cargo_text = read("rust/material-engine/Cargo.toml")
+build_rs = read("rust/material-engine/build.rs")
 app = read("rust/material-engine/src/app.rs")
 settings = read("rust/material-engine/src/settings.rs")
 windows = read("rust/material-engine/src/platform/windows.rs")
@@ -104,6 +108,8 @@ require(cargo.get("bin", [{}])[0].get("path") == "src/main.rs", "Rust binary doe
 deps = cargo.get("dependencies", {})
 require("eframe" in deps and "egui" in deps, "egui/eframe GUI dependencies are missing")
 require("egui_material_icons" in deps, "Material Symbols icon package is not declared")
+build_deps = cargo.get("build-dependencies", {})
+require("winres" in build_deps and "0.1" in str(build_deps.get("winres")), "Windows PE resource compiler dependency is missing")
 require("outline" in deps.get("egui_material_icons", {}).get("features", []), "Outlined Material Symbols feature is not enabled")
 win_deps = cargo.get("target", {}).get("cfg(windows)", {}).get("dependencies", {})
 win_features = win_deps.get("windows", {}).get("features", [])
@@ -142,7 +148,13 @@ require("cargo build --locked" in build and "--bin MyExplorer-portable" in build
 require("cargo generate-lockfile" in build, "Build script does not create a Cargo.lock for fresh source archives")
 require("--manifest-path rust\\material-engine\\Cargo.toml" in build,
         "Batch build script is not pointing at the imported Rust application")
-require("apps\\MyExplorer\\main.cpp" not in build and "g++" not in build and "windres" not in build,
+require("set_icon" in build_rs and "set_manifest_file" in build_rs and "OriginalFilename" in build_rs,
+        "MyExplorer PE icon, manifest and file identity are not embedded by the Cargo build script")
+require("include_bytes!(\"../../../res/MyExplorer.ico\")" in main_rs and "ImageFormat::Ico" in main_rs,
+        "The live window/taskbar icon is not loaded from the branded product ICO")
+require("where windres" in build and "windres is required" in build,
+        "Build script does not fail early when the MinGW resource compiler is unavailable")
+require("apps\\MyExplorer\\main.cpp" not in build and "g++" not in build,
         "Legacy C++ build stages are still active in the release script")
 
 # Settings hierarchy and actual user-facing selection controls.
@@ -186,8 +198,8 @@ require("pub fn is_windows_11_or_later() -> bool { false }" in unix,
         "Non-Windows corner detection fallback is missing")
 require("CornerStyle::Default =>" in theme and "crate::platform::is_windows_11_or_later()" in theme,
         "Default corner style is not OS-aware")
-require("corner_style: CornerStyle::Default" in settings,
-        "Fresh settings profiles do not default to OS-aware corners")
+require("corner_style: CornerStyle::Rounded" in settings,
+        "Fresh settings profiles do not default to rounded corners")
 require("widgets::ui_radius" in toolbar and "widgets::ui_radius" in findbar and "theme::corner_radius" in widgets,
         "Path/search controls and icon widgets are not routed through the shared corner policy")
 
@@ -205,8 +217,8 @@ require("Cmd::SendBluetooth(paths.clone())" in menus and "Cmd::CreateDesktopShor
 require("ZipDeflate" in menus or "Compress" in menus, "ZIP compression action is not implemented")
 require("SplitMode::Vertical" in splitview and "SplitMode::Horizontal" in splitview,
         "Two-pane side-by-side/top-bottom modes are missing")
-require("show_pane(app, ui, a, left)" in splitview and "show_pane(app, ui, b, right)" in splitview,
-        "Split view does not render two independent tab panes")
+require("show_pane(app, ui, a, left, focused == left)" in splitview and "show_pane(app, ui, b, right, focused == right)" in splitview,
+        "Split view does not render two independent tab panes with distinct active-pane state")
 require("split_ratio" in splitview and "app.save_settings()" in splitview,
         "Split sash ratio is not persisted")
 
@@ -259,6 +271,15 @@ require("Option<(bool, [u8; 3], crate::settings::MaterialMode, crate::settings::
         "Theme cache omits material/corner settings, leaving egui widgets with stale corner radii or surface colors")
 require("window_handle_set" in main_rs and "window handle initialized" in main_rs,
         "Native HWND initialization is not retried/diagnosed")
+require("app.first_frame_done && self.last_appearance != Some(appearance)" in main_rs and "request_repaint_after(Duration::from_millis(120))" in main_rs,
+        "Native composition APIs are still applied before the first usable frame")
+require("with_transparent(transparent_window)" in main_rs and "s.material != settings::MaterialMode::Solid" in main_rs,
+        "Solid mode still creates a layered transparent window by default")
+require("DbStartupData" in read("rust/material-engine/src/events.rs") and "AppEvent::DbStartupData" in app,
+        "Asynchronous pin/recent/cache hydration is not connected to the UI event queue")
+app_ctor = app[app.index("pub fn new(ctx:") : app.index("pub fn tab(&self)")]
+require("db::get_recent(40)" not in app_ctor and "db::thumb_count()" not in app_ctor,
+        "Expensive recent/cache-count reads still run directly during App::new")
 
 # Product branding is MyExplorer; old DB/registry names exist only as explicit restore/migration fallbacks.
 require("MyExplorer opens folders, drives and Win+E." in read("rust/material-engine/src/i18n.rs"),
@@ -266,10 +287,38 @@ require("MyExplorer opens folders, drives and Win+E." in read("rust/material-eng
 require("MyExplorer {}" in options, "About page still displays the previous product name")
 require("pub const DB_FILE_NAME: &str = \"MyExplorer.db\"" in db and "join(\"MyExplorer\")" in db,
         "New database writes are not stored under the MyExplorer identity")
-require("migrate_legacy_database" in db and "VACUUM INTO" in db and "FileExplorerNext.db" in db,
-        "Legacy settings/cache database migration is missing or destructive")
-require("migrate_first_legacy_store(&paths)" in db and "break 'targets" in db,
-        "Startup can redundantly VACUUM/copy the legacy database into multiple directories")
+require("import_legacy_settings" in db and "import_legacy_lists" in db and "FileExplorerNext.db" in db,
+        "Read-only legacy settings/list migration is missing")
+require("VACUUM INTO" not in db and "migrate_first_legacy_store" not in db,
+        "Full legacy database VACUUM/copy still runs on startup")
+require("db-startup-snapshot" in db and "schedule_startup_snapshot" in db and "Duration::from_millis(650)" in db and "DbStartupData" in db,
+        "Legacy pins/recent/jobs, known folders and cache statistics are not loaded asynchronously after startup")
+require("Duration::from_millis(500)" in db and "Duration::from_millis(120)" in db,
+        "SQLite busy waits are still long enough to block initial window creation")
+require("db::schedule_startup_snapshot(Duration::ZERO)" in app and "self.recent = db::get_recent(40)" not in app,
+        "Refreshing Home still reads recent items synchronously on the GUI thread")
+require("jobs: Vec<crate::db::Job>" in read("rust/material-engine/src/events.rs") and "get_jobs()" in db,
+        "Resumable transfer jobs are not hydrated asynchronously")
+require("let pins = Vec::new();" in app and "known_folders()" not in app_ctor,
+        "Windows known-folder discovery still runs synchronously during App::new")
+known = read("rust/material-engine/src/fs/known.rs")
+ui_sources = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in (ROOT / "rust/material-engine/src/ui").rglob("*.rs"))
+require("pub fn known_folders_cached()" in known and "pub fn initialize_async()" in known and "known_folders_cached()" in known,
+        "Known-folder resolution does not expose a non-blocking cache for UI rendering")
+require("known_folders()" not in ui_sources and "known_folders_cached()" in ui_sources,
+        "UI code still triggers synchronous Windows known-folder/redirected-folder discovery")
+require("is_dir_cached(&f.path)" in read("rust/material-engine/src/ui/navpane.rs") and "favorite-path-classifier" in known,
+        "Saved favorites can still probe network paths synchronously while drawing the navigation pane")
+require("StartupPathResolved" in read("rust/material-engine/src/events.rs") and "startup-path-resolve" in app and "metadata(&path)" in app,
+        "Command-line path resolution still performs blocking metadata checks before window creation")
+require("if p.is_dir()" not in app_ctor and "!p.is_dir()" not in app_ctor,
+        "Restored tab validation still probes paths synchronously during application construction")
+require("pub fn new(ctx: &egui::Context, start: Option<PathBuf>, s: Settings)" in app and "App::new(&cc.egui_ctx, start, s)" in main_rs,
+        "Settings are queried/deserialized twice during startup instead of reusing the preloaded Settings")
+require("FEN_DB" not in db[db.index("fn db_path_candidates") : db.index("fn import_legacy_settings")],
+        "The old FileExplorerNext DB can still be selected as the active write database")
+require("CREATE INDEX IF NOT EXISTS thumbs_atime" not in db[db.index("fn open_writer") : db.index("fn writer_loop")],
+        "Large thumbnail-cache index creation still runs synchronously in database initialization")
 require("join(\"MyExplorer\")" in read("rust/material-engine/src/archive.rs"),
         "Temporary archive extraction still uses the previous product folder")
 require("Open in MyExplorer" in windows, "Shell integration still displays the previous product name")
@@ -279,12 +328,16 @@ require("fen-arch-test-" not in rs_sources and "fen-ops-" not in rs_sources and 
         "Temporary app/test artifacts still create directories under the previous product prefix")
 
 # Rounded preset affects the outer address bar, breadcrumb pills, buttons, and selected rows/tiles.
-require("let bar_radius = widgets::ui_radius(20)" in toolbar and "with_clip_rect(bar.shrink(0.5))" in toolbar and
-        "painter.rect_filled(bar, bar_radius, p.hover())" in toolbar,
-        "Path bar lacks the shared round radius and consistent hover silhouette")
+require("let bar_radius = widgets::ui_radius(20)" in toolbar and "with_clip_rect(bar.shrink(1.0))" in toolbar and
+        "base_painter.rect_stroke(bar, bar_radius, Stroke::new(1.25" in toolbar and "painter.rect_filled(bar, bar_radius, p.hover())" in toolbar,
+        "Path bar lacks a clipped, stroked rounded surface and consistent hover silhouette")
 require("widgets::ui_radius(12)" in toolbar, "Breadcrumb hover/drop segments are not rounded consistently")
-require("widgets::ui_radius(radius.max(12))" in content,
-        "Selected/hovered file rows and tiles do not honor the selected corner policy")
+require("widgets::ui_radius(radius.max(16))" in content,
+        "Selected/hovered file rows and tiles do not use a visibly rounded corner policy")
+require("fn corner_radius_for_windows" in theme and "else { 0 }" in theme and "requested.saturating_add(8)" in theme,
+        "Default Windows 10 corners are not square or the explicit Rounded preset is too subtle")
+require("focused == left" in splitview and "active_pane: bool" in splitview and "Stroke::new(2.0, p.primary)" in splitview,
+        "The selected split pane does not have a rounded active-state outline")
 require("widgets::ui_radius(8)" in read("rust/material-engine/src/ui/titlebar.rs"),
         "Caption button hover surfaces are not rounded")
 require("corner_radius = radius" in theme and "w.inactive.corner_radius = radius" in theme and
@@ -298,6 +351,8 @@ require("MyExplorer-portable.exe" in installer and "OutputBaseFilename=MyExplore
         "Installer does not build/install the requested portable and installer names")
 require("MyExplorer-portable.exe" in workflow_text and "MyExplorer-installer.exe" in workflow_text,
         "GitHub workflow does not verify both requested executable outputs")
+require("Verify embedded MyExplorer PE icon and manifest resources" in workflow_text and "objdump.exe" in workflow_text and r"\.rsrc" in workflow_text and "0x0*e" in workflow_text and "0x0*3" in workflow_text,
+        "GitHub workflow does not verify both RT_GROUP_ICON and RT_ICON in the PE resource table")
 require("MyExplorer-release-windows-x64.zip" not in workflow_text,
         "Release workflow still generates an extra executable bundle not requested")
 require("dist/MyExplorer-portable.exe" in workflow_text and "dist/MyExplorer-installer.exe" in workflow_text,
@@ -338,6 +393,30 @@ if errors:
     for error in errors:
         print(f" - {error}")
     sys.exit(1)
+
+# Startup path and identity: preserve diagnostic breadcrumbs and stable taskbar identity.
+require("set_windows_app_user_model_id" in main_rs and "MyExplorer.Desktop" in main_rs,
+        "Windows taskbar AppUserModelID is not set to the stable MyExplorer identity")
+require("window icon decoded from bundled ICO" in main_rs,
+        "Window icon decode path does not log the chosen product resource")
+build_rs = read("rust/material-engine/build.rs")
+require("MYEXPLORER_PE_RESOURCES_EMBEDDED" in build_rs and "RT_GROUP_ICON=14" in build_rs,
+        "Windows build script does not explicitly report icon resource embedding")
+require("Validated MyExplorer.ico directory" in build_rs and "invalid image payload" in build_rs,
+        "Windows icon file is not structurally validated before resource compilation")
+require("MyExplorer.ico" in installer and "SetupIconFile" in installer,
+        "Installer setup icon is not configured")
+workflow = read(".github/workflows/build.yml")
+require("RT_GROUP_ICON" in workflow and "RT_ICON" in workflow and "objdump.exe" in workflow,
+        "Windows workflow does not validate both executable icon resource types")
+require("MyExplorer.Desktop" in main_rs and '.with_app_id("MyExplorer.Desktop")' in main_rs,
+        "Taskbar identity and native viewport app ID are not consistent")
+require(installer.count('AppUserModelID: "MyExplorer.Desktop"') == 2 and installer.count('IconFilename: "{app}\\MyExplorer-portable.exe"') == 2,
+        "Installed Start Menu and Desktop shortcuts do not use the embedded MyExplorer icon and matching AppUserModelID")
+require("rect_stroke(bar, bar_radius" in toolbar and "rect_filled(bar, bar_radius" in toolbar,
+        "Address/path bar does not paint a rounded perimeter and rounded surface")
+require("known_folders_cached()" in known and "initialize_async()" in known,
+        "Known-folder UI cache is missing asynchronous initialization")
 
 print("MyExplorer Rust source verification: PASSED")
 print(f"Completed {checks} static integrity checks.")

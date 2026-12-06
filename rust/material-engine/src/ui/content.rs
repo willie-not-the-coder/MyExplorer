@@ -337,7 +337,7 @@ fn paint_item_bg(ui: &Ui, r: Rect, selected: bool, hovered: bool, focused: bool,
     let painter = ui.painter();
     // Centralize the selected/hovered/drop corner policy. Round mode uses a
     // larger radius for rows and tiles; Default follows the OS; Square stays 2px.
-    let radius = widgets::ui_radius(radius.max(12));
+    let radius = widgets::ui_radius(radius.max(16));
     if drop {
         painter.rect_filled(r, radius, p.primary_container);
         painter.rect_stroke(r, radius, Stroke::new(1.5, p.primary), StrokeKind::Inside);
@@ -806,7 +806,9 @@ fn details_header(app: &mut App, ui: &mut Ui, cols: &[Col], at: Pos2, width: f32
     let p = app.pal;
     let ti = app.active;
     let hr = Rect::from_min_size(at, vec2(width, h));
-    ui.painter().rect_filled(hr, 0, p.card);
+    let header_radius = widgets::ui_radius(14);
+    let header_corners = egui::CornerRadius { nw: header_radius, ne: header_radius, sw: 0, se: 0 };
+    ui.painter().rect_filled(hr, header_corners, p.card);
     ui.painter().hline(hr.x_range(), hr.max.y - 0.5, Stroke::new(1.0, p.outline_variant.gamma_multiply(0.7)));
     // Header context menu (columns).
     let bg = ui.interact(hr, Id::new("details-header-bg"), Sense::click());

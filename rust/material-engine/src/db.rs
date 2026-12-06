@@ -11,6 +11,7 @@ use crossbeam_channel::{unbounded, Receiver, Sender};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -70,12 +71,17 @@ pub struct Db {
 }
 
 static DB: OnceLock<Db> = OnceLock::new();
+static STARTUP_SNAPSHOT_RUNNING: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static READER: RefCell<Option<Connection>> = const { RefCell::new(None) };
 }
 
 /// Opens (or creates) the database and starts the writer thread.
+///
+/// Launch-critical work is deliberately small: schema setup and one saved
+/// settings row. Legacy pin/recent migration, cache statistics, and cache
+/// pruning run on workers so a large historical DB cannot block window startup.
 pub fn init() -> Result<(), String> {
     let candidates = db_path_candidates();
     let mut last_err = String::new();
@@ -84,13 +90,22 @@ pub fn init() -> Result<(), String> {
             let _ = std::fs::create_dir_all(dir);
         }
         match open_writer(&path) {
-            Ok(conn) => {
+            Ok(mut conn) => {
+                // Preserve the user's theme/window preferences before Settings::load,
+                // but do not enumerate potentially large pin/recent/cache tables here.
+                import_legacy_settings(&mut conn, &path);
                 let (tx, rx) = unbounded();
                 std::thread::Builder::new()
                     .name("db-writer".into())
                     .spawn(move || writer_loop(conn, rx))
                     .map_err(|e| e.to_string())?;
-                let _ = DB.set(Db { path, tx });
+                let _ = DB.set(Db { path: path.clone(), tx });
+                crate::startup::log(format!("database opened at {}", path.display()));
+
+                // Delay list/cache reads until after the first visible frame.
+                // In particular, Home's recent list and Windows known-folder
+                // discovery can touch slow redirected/network locations.
+                schedule_startup_snapshot(Duration::from_millis(650));
                 return Ok(());
             }
             Err(e) => last_err = format!("{}: {}", path.display(), e),
@@ -99,6 +114,55 @@ pub fn init() -> Result<(), String> {
     Err(last_err)
 }
 
+/// Schedule the non-critical startup snapshot without blocking the UI thread.
+/// A single worker coalesces initial-load and Home-refresh requests.
+pub fn schedule_startup_snapshot(delay: Duration) {
+    if STARTUP_SNAPSHOT_RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("db-startup-snapshot".into())
+        .spawn(move || {
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+            if let Some(path) = DB.get().map(|db| db.path.clone()) {
+                import_legacy_lists(&path);
+            }
+            let stored_pins = get_pins().unwrap_or_default();
+            let pins = if stored_pins.is_empty() {
+                crate::fs::known::known_folders()
+                    .iter()
+                    .map(|folder| folder.path.to_string_lossy().into_owned())
+                    .collect()
+            } else {
+                stored_pins
+            };
+            let recent = get_recent(40);
+            // Jobs are small but may be locked while another instance is
+            // exiting, so read them on this worker along with recents.
+            let jobs = get_jobs();
+            let thumb_count = thumb_count();
+            crate::events::emit(crate::events::AppEvent::DbStartupData {
+                pins,
+                recent,
+                thumb_count,
+                jobs,
+            });
+            STARTUP_SNAPSHOT_RUNNING.store(false, Ordering::Release);
+        })
+        .map_err(|error| {
+            STARTUP_SNAPSHOT_RUNNING.store(false, Ordering::Release);
+            crate::startup::log(format!("could not spawn DB startup snapshot worker: {error}"));
+        });
+}
+
+/// Writable candidates are MyExplorer-owned locations only. Never open the
+/// previous product's database as the active writer merely because a preferred
+/// MyExplorer directory is unavailable; legacy databases are read-only imports.
 fn db_path_candidates() -> Vec<PathBuf> {
     let mut paths = Vec::new();
     if let Ok(path) = std::env::var("MYEXPLORER_DB") {
@@ -112,14 +176,161 @@ fn db_path_candidates() -> Vec<PathBuf> {
     }
     paths.push(std::env::temp_dir().join(DB_FILE_NAME));
 
-    // Compatibility fallback: migrate the first matching legacy database into
-    // the highest-priority writable MyExplorer location. Stop after success:
-    // copying the same potentially large SQLite cache into the executable,
-    // AppData and temp directories in sequence needlessly blocks startup.
-    migrate_first_legacy_store(&paths);
+    let mut unique = Vec::new();
+    for path in paths {
+        if !unique.contains(&path) {
+            unique.push(path);
+        }
+    }
+    unique
+}
 
-    // Explicit legacy override and prior installation locations are fallback
-    // reads only; new writes use the MyExplorer database path where possible.
+/// Small synchronous compatibility import needed so existing preferences are
+/// applied to the first window. It reads only one bounded JSON value.
+fn import_legacy_settings(target: &mut Connection, target_path: &Path) {
+    let has_settings = target
+        .query_row("SELECT 1 FROM settings WHERE key='settings.v1' LIMIT 1", [], |_| Ok(()))
+        .optional()
+        .ok()
+        .flatten()
+        .is_some();
+    if has_settings {
+        return;
+    }
+
+    for source_path in legacy_source_candidates(target_path) {
+        if !source_path.is_file() {
+            continue;
+        }
+        let source = match Connection::open_with_flags(
+            &source_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) {
+            Ok(conn) => conn,
+            Err(error) => {
+                crate::startup::log(format!("legacy settings DB skipped {}: {error}", source_path.display()));
+                continue;
+            }
+        };
+        let _ = source.busy_timeout(Duration::from_millis(80));
+        let _ = source.execute_batch("PRAGMA query_only=ON;");
+        let old_settings: Option<String> = source
+            .query_row(
+                "SELECT value FROM settings WHERE key='settings.v1' LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        if let Some(value) = old_settings.filter(|value| value.len() <= 1_048_576) {
+            match target.execute(
+                "INSERT OR IGNORE INTO settings(key,value) VALUES('settings.v1',?1)",
+                params![value],
+            ) {
+                Ok(1) => {
+                    crate::startup::log(format!("imported legacy settings from {}", source_path.display()));
+                    break;
+                }
+                Ok(_) => {}
+                Err(error) => crate::startup::log(format!("legacy settings import skipped: {error}")),
+            }
+        }
+    }
+}
+
+/// Background migration for pins and recent files. No thumbnail, directory,
+/// or search-index cache rows are ever copied from the old product DB.
+fn import_legacy_lists(target_path: &Path) {
+    let mut target = match Connection::open(target_path) {
+        Ok(conn) => conn,
+        Err(error) => {
+            crate::startup::log(format!("legacy list import could not open target DB: {error}"));
+            return;
+        }
+    };
+    let _ = target.busy_timeout(Duration::from_millis(500));
+
+    let has_pins = target
+        .query_row("SELECT 1 FROM pins LIMIT 1", [], |_| Ok(()))
+        .optional()
+        .ok()
+        .flatten()
+        .is_some();
+    let has_recent = target
+        .query_row("SELECT 1 FROM recent LIMIT 1", [], |_| Ok(()))
+        .optional()
+        .ok()
+        .flatten()
+        .is_some();
+    if has_pins && has_recent {
+        return;
+    }
+
+    for source_path in legacy_source_candidates(target_path) {
+        if !source_path.is_file() {
+            continue;
+        }
+        let source = match Connection::open_with_flags(
+            &source_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) {
+            Ok(conn) => conn,
+            Err(error) => {
+                crate::startup::log(format!("legacy lists DB skipped {}: {error}", source_path.display()));
+                continue;
+            }
+        };
+        let _ = source.busy_timeout(Duration::from_millis(300));
+        let _ = source.execute_batch("PRAGMA query_only=ON;");
+        let mut imported_pins = 0usize;
+        let mut imported_recent = 0usize;
+
+        if !has_pins {
+            if let Ok(mut statement) = source.prepare("SELECT path FROM pins ORDER BY pos LIMIT 500") {
+                if let Ok(rows) = statement.query_map([], |row| row.get::<_, String>(0)) {
+                    for path in rows.flatten() {
+                        imported_pins += target
+                            .execute(
+                                "INSERT OR IGNORE INTO pins(path,pos) VALUES(?1,?2)",
+                                params![path, imported_pins as i64],
+                            )
+                            .unwrap_or(0);
+                    }
+                }
+            }
+        }
+
+        if !has_recent {
+            // rowid order is index-backed and avoids a full sort of old recent
+            // records on the worker thread when the legacy table has no ts index.
+            if let Ok(mut statement) = source.prepare("SELECT path,ts,is_dir FROM recent ORDER BY rowid DESC LIMIT 200") {
+                if let Ok(rows) = statement.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+                }) {
+                    for row in rows.flatten() {
+                        imported_recent += target
+                            .execute(
+                                "INSERT OR IGNORE INTO recent(path,ts,is_dir) VALUES(?1,?2,?3)",
+                                params![row.0, row.1, row.2],
+                            )
+                            .unwrap_or(0);
+                    }
+                }
+            }
+        }
+
+        if imported_pins + imported_recent > 0 {
+            crate::startup::log(format!(
+                "imported legacy lists from {} (pins={}, recent={}); cache will be regenerated",
+                source_path.display(), imported_pins, imported_recent
+            ));
+            break;
+        }
+    }
+}
+
+fn legacy_source_candidates(target: &Path) -> Vec<PathBuf> {
+    let mut paths = legacy_paths_for(target);
     if let Ok(path) = std::env::var("FEN_DB") {
         paths.push(PathBuf::from(path));
     }
@@ -130,37 +341,14 @@ fn db_path_candidates() -> Vec<PathBuf> {
         paths.push(dir.join("FileExplorerNext").join(LEGACY_DB_FILE_NAME));
     }
     paths.push(std::env::temp_dir().join(LEGACY_DB_FILE_NAME));
-    paths
-}
-
-
-/// Migrate one legacy store at most. Candidate order is the same priority used
-/// by open_writer, so the first successful migration is also the DB we open.
-fn migrate_first_legacy_store(targets: &[PathBuf]) {
-    'targets: for target in targets {
-        if target.exists() {
-            continue;
-        }
-        for legacy in legacy_paths_for(target) {
-            if !legacy.is_file() {
-                continue;
-            }
-            match migrate_legacy_database(&legacy, target) {
-                Ok(()) => {
-                    crate::startup::log(format!(
-                        "legacy database migrated from {} to {}",
-                        legacy.display(),
-                        target.display()
-                    ));
-                    break 'targets;
-                }
-                Err(error) => crate::startup::log(format!(
-                    "legacy database migration skipped for {}: {error}",
-                    legacy.display()
-                )),
-            }
+    paths.retain(|path| path != target);
+    let mut unique = Vec::new();
+    for path in paths {
+        if !unique.contains(&path) {
+            unique.push(path);
         }
     }
+    unique
 }
 
 fn legacy_paths_for(target: &Path) -> Vec<PathBuf> {
@@ -176,34 +364,9 @@ fn legacy_paths_for(target: &Path) -> Vec<PathBuf> {
     paths
 }
 
-fn migrate_legacy_database(source: &Path, target: &Path) -> Result<(), String> {
-    if target.exists() { return Ok(()); }
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
-    }
-    let conn = Connection::open(source).map_err(|e| format!("open legacy database {}: {e}", source.display()))?;
-    conn.busy_timeout(Duration::from_millis(900)).map_err(|e| e.to_string())?;
-    // PASSIVE checkpoint avoids blocking an old process that may still have
-    // a reader open. VACUUM INTO writes a consistent standalone copy.
-    let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
-    let escaped = target.to_string_lossy().replace('\'', "''");
-    let sql = format!("VACUUM INTO '{escaped}'");
-    if let Err(error) = conn.execute_batch(&sql) {
-        let _ = std::fs::remove_file(target);
-        return Err(format!("copy {} -> {}: {error}", source.display(), target.display()));
-    }
-    drop(conn);
-    let valid = std::fs::metadata(target).map(|m| m.len() > 0).unwrap_or(false);
-    if !valid {
-        let _ = std::fs::remove_file(target);
-        return Err(format!("migrated database {} is empty", target.display()));
-    }
-    Ok(())
-}
-
 fn open_writer(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
-    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.busy_timeout(Duration::from_millis(500))?;
     conn.execute_batch(
         "PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;
@@ -214,7 +377,6 @@ fn open_writer(path: &Path) -> rusqlite::Result<Connection> {
          CREATE TABLE IF NOT EXISTS thumbs(
             path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, size INTEGER NOT NULL,
             w INTEGER NOT NULL, h INTEGER NOT NULL, data BLOB NOT NULL, atime INTEGER NOT NULL);
-         CREATE INDEX IF NOT EXISTS thumbs_atime ON thumbs(atime);
          CREATE TABLE IF NOT EXISTS dircache(
             path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, scanned INTEGER NOT NULL, data BLOB NOT NULL);
          CREATE TABLE IF NOT EXISTS pins(path TEXT PRIMARY KEY, pos INTEGER NOT NULL);
@@ -233,6 +395,9 @@ fn open_writer(path: &Path) -> rusqlite::Result<Connection> {
 }
 
 fn writer_loop(mut conn: Connection, rx: Receiver<DbCmd>) {
+    // Build/repair potentially large cache indexes on the writer thread, never
+    // on the GUI startup thread.
+    let _ = conn.execute_batch("CREATE INDEX IF NOT EXISTS thumbs_atime ON thumbs(atime);");
     prune_thumbs(&conn);
     while let Ok(first) = rx.recv() {
         // Batch everything that is already queued into one transaction.
@@ -367,7 +532,7 @@ pub fn with_reader<R>(f: impl FnOnce(&Connection) -> rusqlite::Result<R>) -> Opt
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )
             .ok()?;
-            let _ = conn.busy_timeout(Duration::from_secs(2));
+            let _ = conn.busy_timeout(Duration::from_millis(120));
             let _ = conn.execute_batch("PRAGMA mmap_size=268435456; PRAGMA cache_size=-8000;");
             *slot = Some(conn);
         }
@@ -536,50 +701,74 @@ pub fn get_jobs() -> Vec<Job> {
 
 
 #[cfg(test)]
-mod legacy_migration_tests {
-    use super::migrate_legacy_database;
+mod legacy_import_tests {
+    use super::{import_legacy_lists, import_legacy_settings, open_writer};
     use rusqlite::{Connection, OptionalExtension};
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    fn temp_root(name: &str) -> std::path::PathBuf {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("myexplorer-db-{name}-{}-{nonce}", std::process::id()))
+    }
 
     #[test]
-    fn only_first_legacy_database_is_migrated_during_startup() {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("myexplorer-db-first-migration-{}-{nonce}", std::process::id()));
-        let first_dir = root.join("first");
-        let second_dir = root.join("second");
-        std::fs::create_dir_all(&first_dir).unwrap();
-        std::fs::create_dir_all(&second_dir).unwrap();
-        for dir in [&first_dir, &second_dir] {
-            let conn = Connection::open(dir.join("FileExplorerNext.db")).unwrap();
-            conn.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO settings(key,value) VALUES('theme','Dark');").unwrap();
+    fn imports_preferences_without_copying_large_cache_tables() {
+        let root = temp_root("bounded-legacy-import");
+        std::fs::create_dir_all(&root).unwrap();
+        let legacy_path = root.join("FileExplorerNext.db");
+        let target_path = root.join("MyExplorer.db");
+        {
+            let legacy = Connection::open(&legacy_path).unwrap();
+            legacy.execute_batch(
+                "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO settings(key,value) VALUES('settings.v1','{\"theme\":\"Dark\"}');
+                 CREATE TABLE pins(path TEXT PRIMARY KEY, pos INTEGER NOT NULL);
+                 INSERT INTO pins(path,pos) VALUES('C:/Pinned',0);
+                 CREATE TABLE recent(path TEXT PRIMARY KEY, ts INTEGER NOT NULL, is_dir INTEGER NOT NULL);
+                 INSERT INTO recent(path,ts,is_dir) VALUES('C:/Recent',123,1);
+                 CREATE TABLE thumbs(path TEXT PRIMARY KEY, data BLOB NOT NULL);
+                 INSERT INTO thumbs(path,data) VALUES('large-cache-placeholder',zeroblob(1048576));"
+            ).unwrap();
         }
-        let targets = [first_dir.join("MyExplorer.db"), second_dir.join("MyExplorer.db")];
-        super::migrate_first_legacy_store(&targets);
-        assert!(targets[0].is_file(), "highest-priority store should be migrated");
-        assert!(!targets[1].exists(), "startup must not duplicate the same legacy database into later stores");
-        assert!(first_dir.join("FileExplorerNext.db").exists());
-        assert!(second_dir.join("FileExplorerNext.db").exists());
+        let mut target = open_writer(&target_path).unwrap();
+        import_legacy_settings(&mut target, &target_path);
+        drop(target);
+        import_legacy_lists(&target_path);
+        let mut target = Connection::open(&target_path).unwrap();
+        let settings: Option<String> = target.query_row(
+            "SELECT value FROM settings WHERE key='settings.v1'", [], |row| row.get(0)
+        ).optional().unwrap();
+        assert_eq!(settings.as_deref(), Some("{\"theme\":\"Dark\"}"));
+        let pin: String = target.query_row("SELECT path FROM pins ORDER BY pos LIMIT 1", [], |row| row.get(0)).unwrap();
+        assert_eq!(pin, "C:/Pinned");
+        let recent: String = target.query_row("SELECT path FROM recent ORDER BY ts DESC LIMIT 1", [], |row| row.get(0)).unwrap();
+        assert_eq!(recent, "C:/Recent");
+        let cache_tables_empty: i64 = target.query_row("SELECT COUNT(*) FROM thumbs", [], |row| row.get(0)).unwrap();
+        assert_eq!(cache_tables_empty, 0, "large cache data must not be copied during startup");
+        assert!(legacy_path.exists(), "legacy database must remain untouched");
+        drop(target);
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
-    fn legacy_database_migration_preserves_settings() {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("myexplorer-db-migration-{}-{nonce}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let source = dir.join("FileExplorerNext.db");
-        let target = dir.join("MyExplorer.db");
+    fn existing_current_settings_are_not_overwritten_by_legacy_import() {
+        let root = temp_root("existing-settings");
+        std::fs::create_dir_all(&root).unwrap();
+        let legacy_path = root.join("FileExplorerNext.db");
+        let target_path = root.join("MyExplorer.db");
         {
-            let conn = Connection::open(&source).unwrap();
-            conn.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO settings(key,value) VALUES('theme','Dark');").unwrap();
+            let legacy = Connection::open(&legacy_path).unwrap();
+            legacy.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO settings(key,value) VALUES('settings.v1','legacy');").unwrap();
         }
-        migrate_legacy_database(&source, &target).unwrap();
-        let conn = Connection::open(&target).unwrap();
-        let value: Option<String> = conn.query_row("SELECT value FROM settings WHERE key='theme'", [], |row| row.get(0)).optional().unwrap();
-        assert_eq!(value.as_deref(), Some("Dark"));
-        assert!(source.exists(), "legacy database remains intact until the user confirms the new app works");
-        drop(conn);
-        let _ = std::fs::remove_dir_all(dir);
+        let mut target = open_writer(&target_path).unwrap();
+        target.execute("INSERT INTO settings(key,value) VALUES('settings.v1','current')", []).unwrap();
+        import_legacy_settings(&mut target, &target_path);
+        drop(target);
+        import_legacy_lists(&target_path);
+        let mut target = Connection::open(&target_path).unwrap();
+        let value: String = target.query_row("SELECT value FROM settings WHERE key='settings.v1'", [], |row| row.get(0)).unwrap();
+        assert_eq!(value, "current");
+        drop(target);
+        let _ = std::fs::remove_dir_all(root);
     }
 }
