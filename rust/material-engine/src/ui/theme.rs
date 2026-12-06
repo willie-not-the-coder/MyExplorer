@@ -417,4 +417,3 @@ pub fn seed_color(accent: crate::settings::Accent) -> [u8; 3] {
         crate::settings::Accent::System => crate::platform::accent_color().unwrap_or([0x0B, 0x57, 0xD0]),
     }
 }
-```[cite: 2]
