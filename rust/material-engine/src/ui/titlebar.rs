@@ -192,7 +192,7 @@ fn window_controls(ui: &mut Ui, rect: Rect, maximized: bool) {
         } else {
             (Color32::TRANSPARENT, p.on_surface)
         };
-        ui.painter().rect_filled(r, 0, bg);
+        ui.painter().rect_filled(r.shrink2(vec2(2.0, 2.0)), widgets::ui_radius(8), bg);
         let size = if kind == 1 { 15.0 } else { 18.0 };
         icons::paint(ui.painter(), r.center(), icons::outlined(icon), size, fg);
         if resp.clicked() {

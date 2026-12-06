@@ -475,7 +475,7 @@ mod tests {
 
     #[test]
     fn finds_names_and_contents() {
-        let d = std::env::temp_dir().join(format!("fen-deep-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("myexplorer-deep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let deep = d.join("a").join("b").join("c");
         std::fs::create_dir_all(&deep).unwrap();

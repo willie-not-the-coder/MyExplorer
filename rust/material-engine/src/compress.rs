@@ -258,7 +258,7 @@ fn zip(job: &Job, items: &[Item], tmp: &Path, prog: &Progress) -> Result<(), Str
         let error: Mutex<Option<String>> = Mutex::new(None);
         let parts: Vec<PathBuf> = (0..threads)
             .map(|i| match &job.work_dir {
-                Some(d) => d.join(format!("fen-zip-{}-{}-{i}.part", std::process::id(), NEXT_PART.fetch_add(1, Ordering::Relaxed))),
+                Some(d) => d.join(format!("myexplorer-zip-{}-{}-{i}.part", std::process::id(), NEXT_PART.fetch_add(1, Ordering::Relaxed))),
                 None => tmp.with_extension(format!("part{i}")),
             })
             .collect();
@@ -419,7 +419,7 @@ mod tests {
     use super::*;
 
     fn tree(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("fen-zip-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("myexplorer-zip-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let src = d.join("src");
         std::fs::create_dir_all(src.join("sub/empty")).unwrap();
@@ -506,7 +506,7 @@ mod tests {
     }
 }
 
-/// `FEN_BENCH_DIR=<dir> cargo test --profile bench-fast bench_compress -- --ignored --nocapture`
+/// `MYEXPLORER_BENCH_DIR=<dir> cargo test --profile bench-fast bench_compress -- --ignored --nocapture`
 #[cfg(test)]
 mod bench {
     use super::*;
@@ -514,10 +514,10 @@ mod bench {
     #[test]
     #[ignore]
     fn bench_compress() {
-        let Some(dir) = std::env::var_os("FEN_BENCH_DIR") else { return };
+        let Some(dir) = std::env::var_os("MYEXPLORER_BENCH_DIR") else { return };
         let src = PathBuf::from(dir);
         let total = total_size(std::slice::from_ref(&src));
-        let out_dir = std::env::temp_dir().join(format!("fen-bench-{}", std::process::id()));
+        let out_dir = std::env::temp_dir().join(format!("myexplorer-bench-{}", std::process::id()));
         std::fs::create_dir_all(&out_dir).unwrap();
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         for format in Format::ALL {
@@ -550,14 +550,14 @@ mod bench {
     }
 }
 
-/// `FEN_7Z=<file> FEN_PW=<pw> FEN_SRC=<dir> cargo test verify_archive -- --ignored`
+/// `MYEXPLORER_7Z=<file> MYEXPLORER_PW=<pw> MYEXPLORER_SRC=<dir> cargo test verify_archive -- --ignored`
 #[cfg(test)]
 mod verify {
     #[test]
     #[ignore]
     fn verify_archive() {
-        let (Some(a), Some(pw), Some(src)) = (std::env::var_os("FEN_7Z"), std::env::var("FEN_PW").ok(), std::env::var_os("FEN_SRC")) else { return };
-        let out = std::env::temp_dir().join(format!("fen-verify-{}", std::process::id()));
+        let (Some(a), Some(pw), Some(src)) = (std::env::var_os("MYEXPLORER_7Z"), std::env::var("MYEXPLORER_PW").ok(), std::env::var_os("MYEXPLORER_SRC")) else { return };
+        let out = std::env::temp_dir().join(format!("myexplorer-verify-{}", std::process::id()));
         assert!(sevenz_rust2::decompress_file(&a, &out).is_err(), "must need the password");
         sevenz_rust2::decompress_file_with_password(&a, &out, pw.as_str().into()).unwrap();
         let src = std::path::PathBuf::from(src);

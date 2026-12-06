@@ -407,7 +407,7 @@ pub fn extract_temp(archive: &Path, inner: &str) -> Result<PathBuf, String> {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     archive.hash(&mut h);
     let dir = std::env::temp_dir()
-        .join("FileExplorerNext")
+        .join("MyExplorer")
         .join(format!("{:016x}", h.finish()));
     let dst = virtual_path(&dir, inner);
     let cancel = AtomicBool::new(false);
@@ -439,7 +439,7 @@ mod tests {
 
     #[test]
     fn zip_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("fen-arch-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("myexplorer-arch-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let zp = dir.join("t.zip");

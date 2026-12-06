@@ -196,7 +196,7 @@ pub struct App {
     pub focus_search: bool,
     pub clipboard_has_files: bool,
     last_clip_poll: Instant,
-    theme_key: Option<(bool, [u8; 3])>,
+    theme_key: Option<(bool, [u8; 3], crate::settings::MaterialMode, crate::settings::CornerStyle)>,
     pub thumb_count: i64,
     pub started: Instant,
     pub first_frame_done: bool,
@@ -222,19 +222,27 @@ static NEXT_PROPS: AtomicU64 = AtomicU64::new(1);
 
 impl App {
     pub fn new(ctx: &egui::Context, start: Option<PathBuf>) -> App {
+        let startup_started = Instant::now();
+        crate::startup::log("App::new: begin");
         crate::events::set_context(ctx.clone());
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        crate::startup::log("App::new: loading saved settings");
         let s = Settings::load();
+        crate::startup::log(format!("App::new: settings loaded in {:?}", startup_started.elapsed()));
         crate::model::set_display_flags(s.show_drive_letters, s.show_protected_os);
         crate::fs::ops::set_options(s.copy_options());
         crate::search::set_options(s.search_use_index, s.search_system_dirs);
         crate::i18n::set_lang(s.lang.unwrap_or_else(crate::i18n::detect_system_lang));
         crate::ui::textrender::set_current(crate::ui::textrender::resolve(s.text_rendering));
         crate::ui::fonts::install(ctx, s.font_family);
+        crate::startup::log("App::new: base fonts installed");
         crate::thumbs::init();
+        crate::startup::log("App::new: thumbnail worker initialized");
         crate::fs::drives::refresh_async();
+        crate::startup::log("App::new: drive refresh dispatched");
         crate::index::set_max_bytes((s.index_max_mb as usize).saturating_mul(1 << 20));
         crate::index::configure(s.index_roots.clone());
+        crate::startup::log("App::new: index configuration dispatched");
 
         let pins = match db::get_pins() {
             Some(p) if db::has_pins_table_rows() => p.into_iter().map(PathBuf::from).collect(),
@@ -277,6 +285,7 @@ impl App {
             fonts_dirty: false,
         };
         app.apply_theme(ctx);
+        crate::startup::log("App::new: base application state and theme initialized");
 
         // Initial tabs: command line path, else restored session, else Home.
         let mut locs: Vec<Location> = Vec::new();
@@ -307,6 +316,7 @@ impl App {
         for l in locs {
             app.open_tab(l, false);
         }
+        crate::startup::log(format!("App::new: initial tab(s) created; count={}", app.tabs.len()));
         app.active = active;
         if app.s.split_mode != crate::settings::SplitMode::Off {
             let left = app.s.split_left_tab.filter(|&i| i < app.tabs.len()).unwrap_or(active);
@@ -324,6 +334,7 @@ impl App {
         }
         app.recent = db::get_recent(40);
         app.thumb_count = db::thumb_count();
+        crate::startup::log("App::new: recent items and cache count loaded");
         crate::updater::cleanup();
         // Default file manager: follow the exe if it moved.
         // (Per user only: the machine-wide registration needs elevation.)
@@ -346,6 +357,7 @@ impl App {
                 app.dialog = Some(Dialog::ResumeJobs(jobs));
             }
         }
+        crate::startup::log(format!("App::new: completed in {:?}", startup_started.elapsed()));
         app
     }
 
@@ -467,10 +479,10 @@ impl App {
         }
         let dark = self.is_dark(ctx);
         let seed = theme::seed_color(self.s.accent);
-        if self.theme_key == Some((dark, seed)) {
+        if self.theme_key == Some((dark, seed, self.s.material, self.s.corner_style)) {
             return;
         }
-        self.theme_key = Some((dark, seed));
+        self.theme_key = Some((dark, seed, self.s.material, self.s.corner_style));
         self.pal = theme::palette(seed, dark);
         if self.s.material != crate::settings::MaterialMode::Solid {
             let alpha = match self.s.material {
@@ -949,7 +961,7 @@ impl App {
                 AppEvent::ListSnapshot { tab, req, entries } => {
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && t.req == req) {
                         if t.entries.is_empty() {
-                            if std::env::var_os("FEN_STARTUP_TIMING").is_some() {
+                            if std::env::var_os("MYEXPLORER_STARTUP_TIMING").is_some() {
                                 eprintln!("cached snapshot ({} entries) shown after {:?}", entries.len(), t.load_started.elapsed());
                             }
                             t.append((*entries).clone());
@@ -969,7 +981,7 @@ impl App {
                 }
                 AppEvent::ListDone { tab, req, error } => {
                     if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && t.req == req) {
-                        if std::env::var_os("FEN_STARTUP_TIMING").is_some() {
+                        if std::env::var_os("MYEXPLORER_STARTUP_TIMING").is_some() {
                             eprintln!(
                                 "listed {:?}: {} entries in {:?}",
                                 t.loc.path(),
@@ -1653,10 +1665,10 @@ impl App {
                 let machine = if set { machine } else { registered == Some(DefaultScope::Machine) };
                 if machine {
                     // Elevated helper instance (UAC prompt), off the UI thread.
-                    let args = if set { "--fen-default-machine" } else { "--fen-restore-machine" };
+                    let args = if set { "--myexplorer-default-machine" } else { "--myexplorer-restore-machine" };
                     std::thread::spawn(move || {
                         let msg = match crate::platform::run_elevated(args) {
-                            Ok(()) if set => t("Folders now open in File Explorer Next (all users)").to_string(),
+                            Ok(()) if set => t("Folders now open in MyExplorer (all users)").to_string(),
                             Ok(()) => t("Windows Explorer restored (all users)").to_string(),
                             Err(e) => format!("{} : {e}", t("Administrator rights were not granted")),
                         };
@@ -1675,7 +1687,7 @@ impl App {
                     crate::platform::restore_windows_explorer_in(DefaultScope::User)
                 };
                 match res {
-                    Ok(()) if set => self.toast(t("Folders now open in File Explorer Next")),
+                    Ok(()) if set => self.toast(t("Folders now open in MyExplorer")),
                     Ok(()) => self.toast(t("Windows Explorer restored")),
                     Err(e) => self.error(t("Default file manager"), e),
                 }

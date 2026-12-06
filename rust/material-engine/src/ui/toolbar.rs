@@ -140,19 +140,23 @@ fn segments(loc: &Location) -> Vec<Segment> {
 fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
     let p = app.pal;
     let ti = app.active;
-    let painter = ui.painter().clone();
+    let base_painter = ui.painter().clone();
     let editing = app.tabs[ti].address_edit.is_some();
-    painter.rect_filled(bar, theme::corner_radius(app.s.corner_style, 18), if editing { p.surface_lowest } else { p.surface_high });
+    let bar_radius = widgets::ui_radius(20);
+    base_painter.rect_filled(bar, bar_radius, if editing { p.surface_lowest } else { p.surface_high });
     if editing {
-        painter.rect_stroke(bar, theme::corner_radius(app.s.corner_style, 18), Stroke::new(2.0, p.primary), StrokeKind::Inside);
+        base_painter.rect_stroke(bar, bar_radius, Stroke::new(2.0, p.primary), StrokeKind::Inside);
         address_editor(app, ui, bar);
         return;
     }
+    // Clip all breadcrumb states to the rounded address surface so hover/drop
+    // pills never paint square corners outside the path bar.
+    let painter = base_painter.with_clip_rect(bar.shrink(0.5));
 
     // Click on empty space -> edit mode.
     let bg = ui.interact(bar, Id::new("crumb-bg"), Sense::click());
     if bg.hovered() {
-        painter.rect_filled(bar, widgets::ui_radius(18), p.hover());
+        painter.rect_filled(bar, bar_radius, p.hover());
     }
     if bg.clicked() {
         let t = &mut app.tabs[ti];
@@ -190,7 +194,7 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
         let r = Rect::from_min_size(pos2(x, bar.min.y + 4.0), vec2(28.0, bar.height() - 8.0));
         let resp = ui.interact(r, Id::new("crumb-overflow"), Sense::click());
         if resp.hovered() {
-            painter.rect_filled(r, widgets::ui_radius(8), p.hover());
+            painter.rect_filled(r, widgets::ui_radius(12), p.hover());
         }
         icons::paint(&painter, r.center(), icons::ICON_KEYBOARD_DOUBLE_ARROW_LEFT, 18.0, p.on_surface_variant);
         egui::Popup::menu(&resp).show(|ui| {
@@ -210,7 +214,7 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
             let r = Rect::from_min_size(pos2(x, bar.min.y + 6.0), vec2(chevron_w - 2.0, bar.height() - 12.0));
             let resp = ui.interact(r, Id::new(("crumb-chev", i)), Sense::click());
             if resp.hovered() {
-                painter.rect_filled(r, widgets::ui_radius(6), p.hover());
+                painter.rect_filled(r, widgets::ui_radius(10), p.hover());
             }
             let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
             icons::paint(&painter, r.center(), if open { icons::ICON_KEYBOARD_ARROW_DOWN } else { icons::ICON_CHEVRON_RIGHT }, 16.0, p.on_surface_variant);
@@ -224,9 +228,9 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
         let last = i + 1 == segs.len();
         let is_drop = drag_active && resp.contains_pointer() && matches!(s.loc, Location::Folder(_)) && !last;
         if is_drop {
-            painter.rect_filled(r, widgets::ui_radius(8), p.primary_container);
+            painter.rect_filled(r, widgets::ui_radius(12), p.primary_container);
         } else if resp.hovered() {
-            painter.rect_filled(r, widgets::ui_radius(8), p.hover());
+            painter.rect_filled(r, widgets::ui_radius(12), p.hover());
         }
         let g = widgets::elided(ui, &s.label, font.clone(), p.on_surface, w - 12.0, 1);
         painter.galley(pos2(r.min.x + 8.0, r.center().y - g.size().y / 2.0), g, p.on_surface);
@@ -249,7 +253,7 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
         if r.max.x < bar.max.x - 30.0 {
             let resp = ui.interact(r, Id::new("crumb-chev-last"), Sense::click());
             if resp.hovered() {
-                painter.rect_filled(r, widgets::ui_radius(6), p.hover());
+                painter.rect_filled(r, widgets::ui_radius(10), p.hover());
             }
             icons::paint(&painter, r.center(), icons::ICON_CHEVRON_RIGHT, 16.0, p.on_surface_variant);
             egui::Popup::menu(&resp).show(|ui| subfolder_menu(app, ui, &loc));

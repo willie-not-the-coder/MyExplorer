@@ -73,11 +73,11 @@ pub fn dismiss() {
     }
 }
 
-/// Version of this build. `FEN_UPDATE_FROM=0.0.1` pretends to be another
+/// Version of this build. `MYEXPLORER_UPDATE_FROM=0.0.1` pretends to be another
 /// version (to try the update flow).
 pub fn current_version() -> &'static str {
     static V: OnceLock<String> = OnceLock::new();
-    V.get_or_init(|| std::env::var("FEN_UPDATE_FROM").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string()))
+    V.get_or_init(|| std::env::var("MYEXPLORER_UPDATE_FROM").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string()))
 }
 
 /// Can this build replace itself? (Only the Windows exe is published.)
@@ -342,7 +342,7 @@ mod tests {
       {"tag_name":"v0.2.1","name":"","draft":false,"prerelease":true,"body":"pre","html_url":"https://x/0.2.1",
        "assets":[{"name":"MyExplorer.exe","size":10,"browser_download_url":"https://x/exe"},
                  {"name":"MyExplorer.exe.sha256","size":1,"browser_download_url":"https://x/sha"}]},
-      {"tag_name":"v0.2.0","name":"File Explorer Next 0.2.0","draft":false,"prerelease":false,"body":"notes","html_url":"https://x/0.2.0",
+      {"tag_name":"v0.2.0","name":"MyExplorer 0.2.0","draft":false,"prerelease":false,"body":"notes","html_url":"https://x/0.2.0",
        "assets":[{"name":"MyExplorer.exe","size":12,"browser_download_url":"https://x/exe2"}]},
       {"tag_name":"v0.1.0","name":"","draft":false,"prerelease":false,"body":"","html_url":"","assets":[]}
     ]"#;
@@ -377,7 +377,7 @@ mod tests {
             .read_to_string()
             .unwrap();
         let r = pick_release(&body, "0.0.0", true).unwrap().expect("a release");
-        let d = std::env::temp_dir().join(format!("fen-upd-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("myexplorer-upd-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let dest = d.join("MyExplorer.exe.new");
         let mut last = 0;
@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn swap_and_rollback() {
-        let d = std::env::temp_dir().join(format!("fen-swap-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("myexplorer-swap-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let (exe, new, old) = (d.join("a.exe"), d.join("a.exe.new"), d.join("a.exe.old"));
@@ -425,7 +425,7 @@ mod tests {
         assert_eq!(r.sha_url.as_deref(), Some("https://x/sha"));
         let r = pick_release(JSON, "0.1.0", false).unwrap().unwrap();
         assert_eq!(r.version, "0.2.0");
-        assert_eq!(r.name, "File Explorer Next 0.2.0");
+        assert_eq!(r.name, "MyExplorer 0.2.0");
         assert!(r.sha_url.is_none());
         assert!(pick_release(JSON, "0.2.1", true).unwrap().is_none());
         assert!(pick_release("{}", "0.1.0", true).is_err());

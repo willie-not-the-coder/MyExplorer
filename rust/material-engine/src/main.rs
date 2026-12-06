@@ -29,6 +29,7 @@ mod thumbs;
 mod updater;
 mod ui;
 mod util;
+mod startup;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -36,40 +37,61 @@ use std::time::Duration;
 struct Shell {
     app: app::App,
     last_geometry: Option<([f32; 2], bool)>,
+    window_handle_set: bool,
+    last_appearance: Option<(settings::MaterialMode, settings::CornerStyle, bool)>,
 }
 
 impl eframe::App for Shell {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let first_frame = !self.app.first_frame_done;
+        if first_frame {
+            startup::log("first frame: begin");
+        }
         #[cfg(windows)]
-        if !self.app.first_frame_done {
+        if !self.window_handle_set {
             use raw_window_handle::HasWindowHandle;
             if let Ok(h) = _frame.window_handle() {
                 if let raw_window_handle::RawWindowHandle::Win32(w) = h.as_raw() {
                     platform::set_main_window(w.hwnd.get());
+                    self.window_handle_set = true;
+                    startup::log("native window handle initialized");
                 }
             }
         }
         let app = &mut self.app;
         app.apply_theme(&ctx);
         #[cfg(windows)]
-        platform::apply_window_appearance(app.s.material, app.s.corner_style, app.is_dark(&ctx));
+        {
+            let appearance = (app.s.material, app.s.corner_style, app.is_dark(&ctx));
+            // SetWindowCompositionAttribute/DWM calls are native window mutations,
+            // not frame operations. Repeating them at 60-144 Hz can stall or
+            // destabilize borderless windows on some Windows/GPU combinations.
+            if self.window_handle_set && self.last_appearance != Some(appearance) {
+                platform::apply_window_appearance(appearance.0, appearance.1, appearance.2);
+                self.last_appearance = Some(appearance);
+                startup::log(format!("window appearance applied: {:?}/{:?}/dark={}", appearance.0, appearance.1, appearance.2));
+            }
+        }
         ui::widgets::set_pal(app.pal, app.s.corner_style);
         if (ctx.zoom_factor() - app.s.ui_scale).abs() > 0.001 {
             ctx.set_zoom_factor(app.s.ui_scale);
         }
         app.process_events(&ctx);
+        if first_frame { startup::log("first frame: events processed"); }
         thumbs::begin_frame();
         ui::titlebar::resize_handles(&ctx);
         app.handle_keys(&ctx);
         app.run_cmds(&ctx);
 
         ui::root(app, ui);
+        if first_frame { startup::log("first frame: root explorer UI painted"); }
         ui::dialogs::show(app, &ctx);
         ui::palette::show(app, &ctx);
         ui::dialogs::progress(app, &ctx);
         ui::dialogs::toasts(app, &ctx);
         ui::dialogs::drag_ghost(app, &ctx);
+        if first_frame { startup::log("first frame: dialogs and overlays painted"); }
         native_drag_out(&ctx);
         app.run_cmds(&ctx);
 
@@ -101,7 +123,8 @@ impl eframe::App for Shell {
         }
         if !app.first_frame_done {
             app.first_frame_done = true;
-            if std::env::var_os("FEN_STARTUP_TIMING").is_some() {
+            startup::log(format!("first frame completed after {:?}", app.started.elapsed()));
+            if std::env::var_os("MYEXPLORER_STARTUP_TIMING").is_some() {
                 eprintln!("first frame after {:?}", app.started.elapsed());
             }
         }
@@ -112,6 +135,7 @@ impl eframe::App for Shell {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        startup::log("eframe on_exit entered");
         self.app.save_settings();
         fs::ops::release_jobs_on_exit();
         db::flush();
@@ -231,6 +255,8 @@ fn start_arg(args: &[std::ffi::OsString]) -> Option<PathBuf> {
 }
 
 fn main() -> eframe::Result {
+    startup::install_panic_hook();
+    startup::log(format!("process start; version={}; args_count={}", env!("CARGO_PKG_VERSION"), std::env::args_os().count()));
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     // Elevated helper (default file manager for every user): do it and exit.
     let str_args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
@@ -249,7 +275,7 @@ fn main() -> eframe::Result {
         let machine_registered = platform::default_file_manager()
             .is_some_and(|(_, scope)| scope == platform::DefaultScope::Machine);
         let machine_result = if machine_registered {
-            platform::run_elevated("--fen-restore-machine")
+            platform::run_elevated("--myexplorer-restore-machine")
         } else { Ok(()) };
         let user_result = platform::restore_windows_explorer_in(platform::DefaultScope::User);
         match (machine_result, user_result) {
@@ -263,11 +289,18 @@ fn main() -> eframe::Result {
     }
     // Virtual folders (Control Panel...) sent by the Folder verb: Explorer's job.
     if platform::forward_to_explorer(&args) {
+        startup::log("virtual-folder request forwarded to Windows Explorer");
         return Ok(());
     }
     let start: Option<PathBuf> = start_arg(&args);
-    if let Err(e) = db::init() {
-        eprintln!("database unavailable: {e}");
+    startup::log("database initialization started");
+    let db_started = std::time::Instant::now();
+    match db::init() {
+        Ok(()) => startup::log(format!("database initialization completed in {:?}", db_started.elapsed())),
+        Err(e) => {
+            startup::log(format!("database initialization failed; continuing without persistence: {e}"));
+            eprintln!("database unavailable: {e}");
+        }
     }
     let s = settings::Settings::load();
     let size = s.window_size.unwrap_or([1280.0, 780.0]);
@@ -287,16 +320,28 @@ fn main() -> eframe::Result {
         persist_window: false,
         ..Default::default()
     };
-    eframe::run_native(
+    startup::log("eframe::run_native starting");
+    let result = eframe::run_native(
         "MyExplorer",
         options,
         Box::new(move |cc| {
+            startup::log("eframe creation callback entered");
+            let app_started = std::time::Instant::now();
+            let app = app::App::new(&cc.egui_ctx, start);
+            startup::log(format!("App::new completed in {:?}", app_started.elapsed()));
             Ok(Box::new(Shell {
-                app: app::App::new(&cc.egui_ctx, start),
+                app,
                 last_geometry: None,
+                window_handle_set: false,
+                last_appearance: None,
             }))
         }),
-    )
+    );
+    match &result {
+        Ok(()) => startup::log("eframe::run_native returned normally"),
+        Err(e) => startup::log(format!("eframe::run_native returned error: {e}")),
+    }
+    result
 }
 
 static RELEASE_AFTER_DRAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

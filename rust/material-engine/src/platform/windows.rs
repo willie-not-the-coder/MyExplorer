@@ -1000,6 +1000,8 @@ pub fn font_smoothing() -> Option<(bool, bool, u32)> {
 // Folder "open" verb (used by "Show in folder" in Chrome and other apps) go
 // to this app. Every value we change is backed up first (under
 // <root>\Software\FileExplorerNext\DefaultBackup) and restored exactly.
+// The legacy registry identifier is intentionally retained so an existing
+// FileExplorerNext installation can still be detected and fully restored.
 
 use windows::Win32::System::Registry::HKEY;
 
@@ -1170,7 +1172,7 @@ pub fn set_default_file_manager_in(exe: &Path, scope: DefaultScope) -> Result<()
     let open = format!("\"{exe}\" \"%1\"");
     for class in ["Directory", "Drive"] {
         let base = format!(r"Software\Classes\{class}\shell");
-        reg_set_sz(root, &format!(r"{base}\{DFM_VERB}"), None, "Open in File Explorer Next")?;
+        reg_set_sz(root, &format!(r"{base}\{DFM_VERB}"), None, "Open in MyExplorer")?;
         reg_set_sz(root, &format!(r"{base}\{DFM_VERB}"), Some("Icon"), &format!("\"{exe}\",0"))?;
         reg_set_sz(root, &format!(r"{base}\{DFM_VERB}\command"), None, &open)?;
         // Default verb of the class: double-click / "open" uses ours.
@@ -1295,8 +1297,8 @@ pub fn run_elevated(args: &str) -> Result<(), String> {
 /// Command-line entry points used by the elevated instance.
 pub fn elevated_entry(args: &[String]) -> Option<i32> {
     let scope = match args.get(1).map(String::as_str) {
-        Some("--fen-default-machine") => (true, DefaultScope::Machine),
-        Some("--fen-restore-machine") => (false, DefaultScope::Machine),
+        Some("--myexplorer-default-machine") | Some("--fen-default-machine") => (true, DefaultScope::Machine),
+        Some("--myexplorer-restore-machine") | Some("--fen-restore-machine") => (false, DefaultScope::Machine),
         _ => return None,
     };
     let r = match scope {

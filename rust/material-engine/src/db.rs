@@ -1,4 +1,4 @@
-//! SQLite storage living next to the executable (`FileExplorerNext.db`).
+//! SQLite storage living next to the executable (`MyExplorer.db`).
 //!
 //! * One dedicated writer thread batches all writes into transactions
 //!   (WAL mode, so readers are never blocked).
@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-pub const DB_FILE_NAME: &str = "FileExplorerNext.db";
+pub const DB_FILE_NAME: &str = "MyExplorer.db";
+const LEGACY_DB_FILE_NAME: &str = "FileExplorerNext.db";
 
 pub enum DbCmd {
     PutThumb {
@@ -99,18 +100,105 @@ pub fn init() -> Result<(), String> {
 }
 
 fn db_path_candidates() -> Vec<PathBuf> {
-    let mut v = Vec::new();
-    if let Ok(p) = std::env::var("FEN_DB") {
-        v.push(PathBuf::from(p));
+    let mut paths = Vec::new();
+    if let Ok(path) = std::env::var("MYEXPLORER_DB") {
+        paths.push(PathBuf::from(path));
     }
     if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
-        v.push(dir.join(DB_FILE_NAME));
+        paths.push(dir.join(DB_FILE_NAME));
     }
     if let Some(dir) = dirs::data_local_dir() {
-        v.push(dir.join("FileExplorerNext").join(DB_FILE_NAME));
+        paths.push(dir.join("MyExplorer").join(DB_FILE_NAME));
     }
-    v.push(std::env::temp_dir().join(DB_FILE_NAME));
-    v
+    paths.push(std::env::temp_dir().join(DB_FILE_NAME));
+
+    // Compatibility fallback: migrate the first matching legacy database into
+    // the highest-priority writable MyExplorer location. Stop after success:
+    // copying the same potentially large SQLite cache into the executable,
+    // AppData and temp directories in sequence needlessly blocks startup.
+    migrate_first_legacy_store(&paths);
+
+    // Explicit legacy override and prior installation locations are fallback
+    // reads only; new writes use the MyExplorer database path where possible.
+    if let Ok(path) = std::env::var("FEN_DB") {
+        paths.push(PathBuf::from(path));
+    }
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+        paths.push(dir.join(LEGACY_DB_FILE_NAME));
+    }
+    if let Some(dir) = dirs::data_local_dir() {
+        paths.push(dir.join("FileExplorerNext").join(LEGACY_DB_FILE_NAME));
+    }
+    paths.push(std::env::temp_dir().join(LEGACY_DB_FILE_NAME));
+    paths
+}
+
+
+/// Migrate one legacy store at most. Candidate order is the same priority used
+/// by open_writer, so the first successful migration is also the DB we open.
+fn migrate_first_legacy_store(targets: &[PathBuf]) {
+    'targets: for target in targets {
+        if target.exists() {
+            continue;
+        }
+        for legacy in legacy_paths_for(target) {
+            if !legacy.is_file() {
+                continue;
+            }
+            match migrate_legacy_database(&legacy, target) {
+                Ok(()) => {
+                    crate::startup::log(format!(
+                        "legacy database migrated from {} to {}",
+                        legacy.display(),
+                        target.display()
+                    ));
+                    break 'targets;
+                }
+                Err(error) => crate::startup::log(format!(
+                    "legacy database migration skipped for {}: {error}",
+                    legacy.display()
+                )),
+            }
+        }
+    }
+}
+
+fn legacy_paths_for(target: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(parent) = target.parent() {
+        paths.push(parent.join(LEGACY_DB_FILE_NAME));
+        if parent.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("MyExplorer")) {
+            if let Some(data_root) = parent.parent() {
+                paths.push(data_root.join("FileExplorerNext").join(LEGACY_DB_FILE_NAME));
+            }
+        }
+    }
+    paths
+}
+
+fn migrate_legacy_database(source: &Path, target: &Path) -> Result<(), String> {
+    if target.exists() { return Ok(()); }
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let conn = Connection::open(source).map_err(|e| format!("open legacy database {}: {e}", source.display()))?;
+    conn.busy_timeout(Duration::from_millis(900)).map_err(|e| e.to_string())?;
+    // PASSIVE checkpoint avoids blocking an old process that may still have
+    // a reader open. VACUUM INTO writes a consistent standalone copy.
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+    let escaped = target.to_string_lossy().replace('\'', "''");
+    let sql = format!("VACUUM INTO '{escaped}'");
+    if let Err(error) = conn.execute_batch(&sql) {
+        let _ = std::fs::remove_file(target);
+        return Err(format!("copy {} -> {}: {error}", source.display(), target.display()));
+    }
+    drop(conn);
+    let valid = std::fs::metadata(target).map(|m| m.len() > 0).unwrap_or(false);
+    if !valid {
+        let _ = std::fs::remove_file(target);
+        return Err(format!("migrated database {} is empty", target.display()));
+    }
+    Ok(())
 }
 
 fn open_writer(path: &Path) -> rusqlite::Result<Connection> {
@@ -444,4 +532,54 @@ pub fn get_jobs() -> Vec<Job> {
         Ok(rows.filter_map(Result::ok).collect::<Vec<_>>())
     })
     .unwrap_or_default()
+}
+
+
+#[cfg(test)]
+mod legacy_migration_tests {
+    use super::migrate_legacy_database;
+    use rusqlite::{Connection, OptionalExtension};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+
+    #[test]
+    fn only_first_legacy_database_is_migrated_during_startup() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("myexplorer-db-first-migration-{}-{nonce}", std::process::id()));
+        let first_dir = root.join("first");
+        let second_dir = root.join("second");
+        std::fs::create_dir_all(&first_dir).unwrap();
+        std::fs::create_dir_all(&second_dir).unwrap();
+        for dir in [&first_dir, &second_dir] {
+            let conn = Connection::open(dir.join("FileExplorerNext.db")).unwrap();
+            conn.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO settings(key,value) VALUES('theme','Dark');").unwrap();
+        }
+        let targets = [first_dir.join("MyExplorer.db"), second_dir.join("MyExplorer.db")];
+        super::migrate_first_legacy_store(&targets);
+        assert!(targets[0].is_file(), "highest-priority store should be migrated");
+        assert!(!targets[1].exists(), "startup must not duplicate the same legacy database into later stores");
+        assert!(first_dir.join("FileExplorerNext.db").exists());
+        assert!(second_dir.join("FileExplorerNext.db").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn legacy_database_migration_preserves_settings() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("myexplorer-db-migration-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("FileExplorerNext.db");
+        let target = dir.join("MyExplorer.db");
+        {
+            let conn = Connection::open(&source).unwrap();
+            conn.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO settings(key,value) VALUES('theme','Dark');").unwrap();
+        }
+        migrate_legacy_database(&source, &target).unwrap();
+        let conn = Connection::open(&target).unwrap();
+        let value: Option<String> = conn.query_row("SELECT value FROM settings WHERE key='theme'", [], |row| row.get(0)).optional().unwrap();
+        assert_eq!(value.as_deref(), Some("Dark"));
+        assert!(source.exists(), "legacy database remains intact until the user confirms the new app works");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

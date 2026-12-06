@@ -335,6 +335,9 @@ fn cut_set(app: &App) -> HashSet<PathBuf> {
 #[allow(clippy::too_many_arguments)]
 fn paint_item_bg(ui: &Ui, r: Rect, selected: bool, hovered: bool, focused: bool, drop: bool, p: &Palette, radius: u8) {
     let painter = ui.painter();
+    // Centralize the selected/hovered/drop corner policy. Round mode uses a
+    // larger radius for rows and tiles; Default follows the OS; Square stays 2px.
+    let radius = widgets::ui_radius(radius.max(12));
     if drop {
         painter.rect_filled(r, radius, p.primary_container);
         painter.rect_stroke(r, radius, Stroke::new(1.5, p.primary), StrokeKind::Inside);
@@ -1101,7 +1104,7 @@ fn grid(app: &mut App, ui: &mut Ui) {
                             if g.size().y + text_top > r.max.y && (sel || hovered) {
                                 // Let the expanded label overflow the cell, with a backdrop.
                                 let back = g.rect.translate(gp.to_vec2()).expand2(vec2(4.0, 2.0));
-                                ui.painter().rect_filled(back, widgets::ui_radius(6), if sel { p.selection() } else { theme::blend(p.card, p.on_surface, 0.08) });
+                                ui.painter().rect_filled(back, widgets::ui_radius(12), if sel { p.selection() } else { theme::blend(p.card, p.on_surface, 0.08) });
                             }
                             ui.painter().galley(gp, g, fg);
                         }

@@ -332,7 +332,7 @@ fn worker() {
 
 fn timing_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("FEN_STARTUP_TIMING").is_some())
+    *ON.get_or_init(|| std::env::var_os("MYEXPLORER_STARTUP_TIMING").is_some())
 }
 
 fn produce(job: &Job) -> Option<image::RgbaImage> {

@@ -37,6 +37,7 @@ required_files = [
     "BUILD-STATUS.md",
     "rust/material-engine/Cargo.toml",
     "rust/material-engine/src/main.rs",
+    "rust/material-engine/src/startup.rs",
     "rust/material-engine/src/app.rs",
     "rust/material-engine/src/settings.rs",
     "rust/material-engine/src/platform/mod.rs",
@@ -81,6 +82,10 @@ ui = read("rust/material-engine/src/ui/mod.rs")
 toolbar = read("rust/material-engine/src/ui/toolbar.rs")
 findbar = read("rust/material-engine/src/ui/findbar.rs")
 db = read("rust/material-engine/src/db.rs")
+main_rs = read("rust/material-engine/src/main.rs")
+startup_rs = read("rust/material-engine/src/startup.rs")
+content = read("rust/material-engine/src/ui/content.rs")
+app_shell = main_rs
 build = read("scripts/build/build-explorer.bat")
 workflow_text = read(".github/workflows/build.yml")
 installer = read("installer/MyExplorer.iss")
@@ -236,6 +241,57 @@ require("split_ratio" in settings and "split_left_tab" in settings and "split_ri
         "Split layout state is not represented in persisted settings")
 require("serde_json" in db and "CREATE TABLE IF NOT EXISTS settings" in db,
         "Persistent settings storage table/serialization is missing")
+
+# Startup crash diagnostics and reduced native compositor work.
+require("install_panic_hook" in main_rs and "Backtrace::force_capture" in startup_rs,
+        "Release startup does not persist panic information and a backtrace")
+require("static LOG_LOCK: Mutex<()>" in startup_rs and "LOG_LOCK.lock()" in startup_rs,
+        "Startup diagnostics are not serialized across worker-thread panics/events")
+require('local.join("MyExplorer").join("logs").join("startup.log")' in startup_rs and "MYEXPLORER_LOG_FILE" in startup_rs,
+        "Startup diagnostics do not have a persistent, overridable log location")
+require("App::new: begin" in app and "first frame completed" in main_rs and
+        "first frame: root explorer UI painted" in main_rs,
+        "Startup timing checkpoints do not cover app construction and first-frame UI phases")
+require("last_appearance" in main_rs and "self.last_appearance != Some(appearance)" in main_rs,
+        "Native window composition settings are still reapplied on every UI frame")
+require("Option<(bool, [u8; 3], crate::settings::MaterialMode, crate::settings::CornerStyle)>" in app and
+        "Some((dark, seed, self.s.material, self.s.corner_style))" in app,
+        "Theme cache omits material/corner settings, leaving egui widgets with stale corner radii or surface colors")
+require("window_handle_set" in main_rs and "window handle initialized" in main_rs,
+        "Native HWND initialization is not retried/diagnosed")
+
+# Product branding is MyExplorer; old DB/registry names exist only as explicit restore/migration fallbacks.
+require("MyExplorer opens folders, drives and Win+E." in read("rust/material-engine/src/i18n.rs"),
+        "Default file manager UI copy is not branded MyExplorer")
+require("MyExplorer {}" in options, "About page still displays the previous product name")
+require("pub const DB_FILE_NAME: &str = \"MyExplorer.db\"" in db and "join(\"MyExplorer\")" in db,
+        "New database writes are not stored under the MyExplorer identity")
+require("migrate_legacy_database" in db and "VACUUM INTO" in db and "FileExplorerNext.db" in db,
+        "Legacy settings/cache database migration is missing or destructive")
+require("migrate_first_legacy_store(&paths)" in db and "break 'targets" in db,
+        "Startup can redundantly VACUUM/copy the legacy database into multiple directories")
+require("join(\"MyExplorer\")" in read("rust/material-engine/src/archive.rs"),
+        "Temporary archive extraction still uses the previous product folder")
+require("Open in MyExplorer" in windows, "Shell integration still displays the previous product name")
+require('"--myexplorer-default-machine"' in app and '"--myexplorer-restore-machine"' in main_rs,
+        "Elevated machine-scope file-manager commands still use the old product prefix")
+require("fen-arch-test-" not in rs_sources and "fen-ops-" not in rs_sources and "fen-upd-" not in rs_sources,
+        "Temporary app/test artifacts still create directories under the previous product prefix")
+
+# Rounded preset affects the outer address bar, breadcrumb pills, buttons, and selected rows/tiles.
+require("let bar_radius = widgets::ui_radius(20)" in toolbar and "with_clip_rect(bar.shrink(0.5))" in toolbar and
+        "painter.rect_filled(bar, bar_radius, p.hover())" in toolbar,
+        "Path bar lacks the shared round radius and consistent hover silhouette")
+require("widgets::ui_radius(12)" in toolbar, "Breadcrumb hover/drop segments are not rounded consistently")
+require("widgets::ui_radius(radius.max(12))" in content,
+        "Selected/hovered file rows and tiles do not honor the selected corner policy")
+require("widgets::ui_radius(8)" in read("rust/material-engine/src/ui/titlebar.rs"),
+        "Caption button hover surfaces are not rounded")
+require("corner_radius = radius" in theme and "w.inactive.corner_radius = radius" in theme and
+        "w.hovered.corner_radius = radius" in theme and "w.active.corner_radius = radius" in theme,
+        "Standard egui widgets do not receive the global corner-radius policy")
+require("corner_radius(style, rounded)" in widgets and "fn ui_radius" in widgets,
+        "Custom buttons, path bar and selection surfaces do not share the corner-radius policy")
 
 # Exactly two user-facing release executables.
 require("MyExplorer-portable.exe" in installer and "OutputBaseFilename=MyExplorer-installer" in installer,

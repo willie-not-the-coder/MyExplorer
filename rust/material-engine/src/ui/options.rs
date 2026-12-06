@@ -748,7 +748,7 @@ fn advanced(app: &mut App, ui: &mut Ui) {
         app.thumb_count = 0;
     }
     group(ui, t("About"));
-    note(ui, &format!("File Explorer Next {}", env!("CARGO_PKG_VERSION")));
+    note(ui, &format!("MyExplorer {}", env!("CARGO_PKG_VERSION")));
 }
 
 /// Updates from the GitHub releases.
