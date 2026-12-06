@@ -9,7 +9,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use windows::core::{s, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HANDLE, HGLOBAL, HWND, POINT};
+use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
@@ -236,7 +236,7 @@ pub fn set_clipboard_files(paths: &[PathBuf], cut: bool) -> bool {
             let h: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, total)?;
             let ptr = GlobalLock(h) as *mut u8;
             if ptr.is_null() {
-                return Err(windows::core::Error::from_thread());
+                return Err(windows::core::Error::from_win32());
             }
             let df = DROPFILES {
                 pFiles: header as u32,
@@ -631,7 +631,7 @@ pub fn apply_window_appearance(
         // Resolve it dynamically so MinGW/MSVC linkers do not fail at link time.
         if let Ok(module) = windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR(HSTRING::from("user32.dll").as_ptr())) {
             if let Some(raw) = windows::Win32::System::LibraryLoader::GetProcAddress(module, s!("SetWindowCompositionAttribute")) {
-                type SetWindowCompositionAttributeFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> BOOL;
+                type SetWindowCompositionAttributeFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> i32;
                 let call: SetWindowCompositionAttributeFn = std::mem::transmute(raw);
                 let _ = call(hwnd, &mut data);
             }

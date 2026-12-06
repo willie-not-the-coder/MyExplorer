@@ -16,7 +16,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, card: Rect) {
     let width = 430.0f32.min(card.width() - 24.0);
     let pos = pos2(card.max.x - width - 14.0, card.min.y + 8.0);
     let mut close = false;
-    egui::Area::new(Id::unique(("find-bar", app.tabs[ti].id)))
+    egui::Area::new(Id::new(("find-bar", app.tabs[ti].id)))
         .order(egui::Order::Middle)
         .fixed_pos(pos)
         .show(ctx, |ui| {
@@ -32,7 +32,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, card: Rect) {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         let (ir, _) = ui.allocate_exact_size(vec2(26.0, 30.0), egui::Sense::hover());
                         icons::paint(ui.painter(), ir.center(), icons::ICON_FILTER_LIST, 18.0, p.primary);
-                        let id = Id::unique(("find-input", app.tabs[ti].id));
+                        let id = Id::new(("find-input", app.tabs[ti].id));
                         let tab = &mut app.tabs[ti];
                         let mut text = tab.find.clone().unwrap_or_default();
                         let field_w = ui.available_width() - 150.0;
@@ -46,7 +46,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, card: Rect) {
                                 .font(theme::body(13.5))
                                 .text_color(p.on_surface)
                                 .hint_text(egui::RichText::new(t("Find in this folder")).color(p.on_surface_variant))
-                                .align(Align2::LEFT_CENTER)
+                                .horizontal_align(egui::Align::Min).vertical_align(egui::Align::Center)
                                 .desired_width(fr.width() - 16.0),
                         );
                         if tab.find_focus {

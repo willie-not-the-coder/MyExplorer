@@ -150,7 +150,7 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
     }
 
     // Click on empty space -> edit mode.
-    let bg = ui.interact(bar, Id::unique("crumb-bg"), Sense::click());
+    let bg = ui.interact(bar, Id::new("crumb-bg"), Sense::click());
     if bg.hovered() {
         painter.rect_filled(bar, widgets::ui_radius(18), p.hover());
     }
@@ -188,7 +188,7 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
     let mut x = bar.min.x + 40.0;
     if start > 0 {
         let r = Rect::from_min_size(pos2(x, bar.min.y + 4.0), vec2(28.0, bar.height() - 8.0));
-        let resp = ui.interact(r, Id::unique("crumb-overflow"), Sense::click());
+        let resp = ui.interact(r, Id::new("crumb-overflow"), Sense::click());
         if resp.hovered() {
             painter.rect_filled(r, widgets::ui_radius(8), p.hover());
         }
@@ -208,7 +208,7 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
         if i > start || start > 0 {
             // Chevron: dropdown with sub-folders of the previous segment.
             let r = Rect::from_min_size(pos2(x, bar.min.y + 6.0), vec2(chevron_w - 2.0, bar.height() - 12.0));
-            let resp = ui.interact(r, Id::unique(("crumb-chev", i)), Sense::click());
+            let resp = ui.interact(r, Id::new(("crumb-chev", i)), Sense::click());
             if resp.hovered() {
                 painter.rect_filled(r, widgets::ui_radius(6), p.hover());
             }
@@ -220,7 +220,7 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
         }
         let w = widths[i];
         let r = Rect::from_min_size(pos2(x, bar.min.y + 4.0), vec2(w, bar.height() - 8.0));
-        let resp = ui.interact(r, Id::unique(("crumb", i)), Sense::click());
+        let resp = ui.interact(r, Id::new(("crumb", i)), Sense::click());
         let last = i + 1 == segs.len();
         let is_drop = drag_active && resp.contains_pointer() && matches!(s.loc, Location::Folder(_)) && !last;
         if is_drop {
@@ -247,7 +247,7 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
     if let Location::Folder(_) = &loc {
         let r = Rect::from_min_size(pos2(x, bar.min.y + 6.0), vec2(chevron_w - 2.0, bar.height() - 12.0));
         if r.max.x < bar.max.x - 30.0 {
-            let resp = ui.interact(r, Id::unique("crumb-chev-last"), Sense::click());
+            let resp = ui.interact(r, Id::new("crumb-chev-last"), Sense::click());
             if resp.hovered() {
                 painter.rect_filled(r, widgets::ui_radius(6), p.hover());
             }
@@ -284,7 +284,7 @@ fn subfolder_menu(app: &mut App, ui: &mut Ui, loc: &Location) {
 fn address_editor(app: &mut App, ui: &mut Ui, bar: Rect) {
     let p = app.pal;
     let ti = app.active;
-    let id = Id::unique(("address-edit", app.tabs[ti].id));
+    let id = Id::new(("address-edit", app.tabs[ti].id));
     let mut text = app.tabs[ti].address_edit.clone().unwrap_or_default();
     let inner = bar.shrink2(vec2(16.0, 6.0));
     let resp = ui.put(
@@ -294,7 +294,7 @@ fn address_editor(app: &mut App, ui: &mut Ui, bar: Rect) {
             .frame(egui::Frame::NONE)
             .font(theme::body(13.5))
             .text_color(p.on_surface)
-            .align(egui::Align2::LEFT_CENTER)
+            .horizontal_align(egui::Align::Min).vertical_align(egui::Align::Center)
             .desired_width(inner.width()),
     );
     if app.tabs[ti].address_focus_pending {
@@ -310,7 +310,7 @@ fn address_editor(app: &mut App, ui: &mut Ui, bar: Rect) {
     let mut chosen: Option<String> = None;
     if !suggestions.is_empty() {
         let area_rect = Rect::from_min_size(pos2(bar.min.x, bar.max.y + 4.0), vec2(bar.width(), 0.0));
-        egui::Area::new(Id::unique("address-suggest"))
+        egui::Area::new(Id::new("address-suggest"))
             .order(egui::Order::Foreground)
             .fixed_pos(area_rect.min)
             .show(ui.ctx(), |ui| {

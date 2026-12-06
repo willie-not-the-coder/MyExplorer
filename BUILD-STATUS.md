@@ -21,3 +21,7 @@ The workflow artifact contains only the two executable files. The source reposit
 ## Validation boundary
 
 Source-level checks validate Cargo manifest structure, workflow YAML, resource presence, archive integrity, and key integration invariants. A successful Windows executable release requires the `windows-latest` GitHub Actions workflow; no cross-platform source check substitutes for that build or for interactive testing on Windows 10 and Windows 11.
+
+## build_patch02 — dependency API compatibility
+
+The Windows compile log reported 66 errors against the repository's pinned `egui/eframe 0.36.2` and `windows 0.61` APIs. `BUILD-PATCH02.md` documents the fixes: Windows feature gates, removed Win32 error/BOOL symbols, egui ID and TextEdit API compatibility, font-definition registration, and the eframe glow shutdown callback. The static verifier now includes regression guards for these patterns. The build still requires an actual `windows-latest` Cargo test/build run; this package is not represented as a locally compiled Windows binary.

@@ -46,7 +46,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     ui.painter().rect_filled(rect, 0, strip_color(&p));
 
     // Background: drag to move, double click to maximize.
-    let bg = ui.interact(rect, ui.scope_id().with("title-drag"), Sense::click_and_drag());
+    let bg = ui.interact(rect, ui.id().with("title-drag"), Sense::click_and_drag());
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
     if bg.drag_started() {
         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
@@ -89,7 +89,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 fn tab_ui(app: &mut App, ui: &mut Ui, i: usize, r: Rect, hit: Rect) {
     let p = app.pal;
     let active = i == app.active;
-    let id = ui.scope_id().with(("tab", app.tabs[i].id));
+    let id = ui.id().with(("tab", app.tabs[i].id));
     let resp = ui.interact(hit, id, Sense::click_and_drag());
     // Drag to reorder tabs.
     if resp.drag_started() && !active {
@@ -183,7 +183,7 @@ fn window_controls(ui: &mut Ui, rect: Rect, maximized: bool) {
     ];
     for (k, (icon, tip, kind)) in items.into_iter().enumerate() {
         let r = Rect::from_min_size(pos2(rect.min.x + w * k as f32, rect.min.y), vec2(w, rect.height()));
-        let resp = ui.interact(r, ui.scope_id().with(("winctl", k)), Sense::click()).on_hover_text(tip);
+        let resp = ui.interact(r, ui.id().with(("winctl", k)), Sense::click()).on_hover_text(tip);
         let hovered = resp.hovered();
         let (bg, fg) = if kind == 2 && hovered {
             (Color32::from_rgb(0xC4, 0x2B, 0x1C), Color32::WHITE)

@@ -31,7 +31,7 @@ fn section_header(ui: &mut Ui, text: &str, open: &mut bool) {
 
 fn folder_card(app: &mut App, ui: &mut Ui, rect: Rect, path: &PathBuf, subtitle: &str, pinned: bool) {
     let p = app.pal;
-    let id = Id::unique(("card", path));
+    let id = Id::new(("card", path));
     let resp = ui.interact(rect, id, Sense::click());
     let drag = egui::DragAndDrop::has_payload_of_type::<DragPayload>(ui.ctx());
     let drop = drag && resp.contains_pointer();
@@ -121,7 +121,7 @@ pub fn home(app: &mut App, ui: &mut Ui) {
         ui.add_space(8.0);
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect().shrink2(vec2(20.0, 0.0))).layout(egui::Layout::top_down(egui::Align::Min)));
         let ui = &mut c;
-        let id_qa = Id::unique("home-qa-open");
+        let id_qa = Id::new("home-qa-open");
         let mut open_qa = ui.data_mut(|d| *d.get_temp_mut_or(id_qa, true));
         section_header(ui, t("Quick access"), &mut open_qa);
         ui.data_mut(|d| d.insert_temp(id_qa, open_qa));
@@ -142,7 +142,7 @@ pub fn home(app: &mut App, ui: &mut Ui) {
 
         // Folder option "Show recently used files".
         if app.s.show_recent {
-            let id_rec = Id::unique("home-recent-open");
+            let id_rec = Id::new("home-recent-open");
             let mut open_rec = ui.data_mut(|d| *d.get_temp_mut_or(id_rec, true));
             section_header(ui, t("Recent"), &mut open_rec);
             ui.data_mut(|d| d.insert_temp(id_rec, open_rec));
@@ -219,7 +219,7 @@ pub fn this_pc(app: &mut App, ui: &mut Ui) {
         ui.add_space(8.0);
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect().shrink2(vec2(20.0, 0.0))).layout(egui::Layout::top_down(egui::Align::Min)));
         let ui = &mut c;
-        let id_f = Id::unique("pc-folders-open");
+        let id_f = Id::new("pc-folders-open");
         let mut open_f = ui.data_mut(|d| *d.get_temp_mut_or(id_f, true));
         section_header(ui, t("Folders"), &mut open_f);
         ui.data_mut(|d| d.insert_temp(id_f, open_f));
@@ -232,7 +232,7 @@ pub fn this_pc(app: &mut App, ui: &mut Ui) {
             });
             ui.add_space(14.0);
         }
-        let id_d = Id::unique("pc-drives-open");
+        let id_d = Id::new("pc-drives-open");
         let mut open_d = ui.data_mut(|d| *d.get_temp_mut_or(id_d, true));
         section_header(ui, t("Devices and drives"), &mut open_d);
         ui.data_mut(|d| d.insert_temp(id_d, open_d));
@@ -241,7 +241,7 @@ pub fn this_pc(app: &mut App, ui: &mut Ui) {
             let drives = app.visible_drives();
             card_grid(ui, drives.len(), 300.0, 78.0, |ui, i, rect| {
                 let d = &drives[i];
-                let resp = ui.interact(rect, Id::unique(("drive", &d.path)), Sense::click());
+                let resp = ui.interact(rect, Id::new(("drive", &d.path)), Sense::click());
                 let painter = ui.painter();
                 painter.rect_filled(rect, widgets::ui_radius(14), p.surface_low);
                 if resp.hovered() {

@@ -42,7 +42,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             }
             let home = t("Home").to_string();
             row(app, ui, Row {
-                id: Id::unique("nav-home"),
+                id: Id::new("nav-home"),
                 depth: 0,
                 icon: icons::filled(icons::ICON_HOME),
                 icon_color: p.primary,
@@ -55,7 +55,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             });
             let gallery = t("Gallery").to_string();
             row(app, ui, Row {
-                id: Id::unique("nav-gallery"),
+                id: Id::new("nav-gallery"),
                 depth: 0,
                 icon: icons::filled(icons::ICON_PHOTO_LIBRARY),
                 icon_color: p.tertiary,
@@ -78,7 +78,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 let expanded = app.tree.expanded.contains(pin);
                 let has_children = app.tree.children.get(pin).map(|c| !c.is_empty());
                 row(app, ui, Row {
-                    id: Id::unique(("nav-pin", pin)),
+                    id: Id::new(("nav-pin", pin)),
                     depth: 0,
                     icon,
                     icon_color: color,
@@ -98,7 +98,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let this_pc = t("This PC").to_string();
             let open = app.tree.this_pc_expanded;
             let r = row(app, ui, Row {
-                id: Id::unique("nav-thispc"),
+                id: Id::new("nav-thispc"),
                 depth: 0,
                 icon: icons::filled(icons::ICON_COMPUTER),
                 icon_color: p.primary,
@@ -118,7 +118,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     let name = d.display_name();
                     let expanded = app.tree.expanded.contains(&d.path);
                     row(app, ui, Row {
-                        id: Id::unique(("nav-drive", &d.path)),
+                        id: Id::new(("nav-drive", &d.path)),
                         depth: 1,
                         icon: icons::drive_icon(d.kind),
                         icon_color: p.on_surface_variant,
@@ -137,7 +137,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             separator(ui);
             let bin = t("Recycle Bin").to_string();
             row(app, ui, Row {
-                id: Id::unique("nav-bin"),
+                id: Id::new("nav-bin"),
                 depth: 0,
                 icon: icons::filled(icons::ICON_DELETE),
                 icon_color: p.on_surface_variant,
@@ -170,7 +170,7 @@ fn favorites(app: &mut App, ui: &mut Ui) {
         let expanded = is_dir && app.tree.expanded.contains(&f.path);
         let has_children = app.tree.children.get(&f.path).map(|c| !c.is_empty());
         row(app, ui, Row {
-            id: Id::unique(("nav-fav", i, &f.path)),
+            id: Id::new(("nav-fav", i, &f.path)),
             depth: 0,
             icon: crate::ui::favbar::icon_by_name(&f.icon),
             icon_color: color,
@@ -220,7 +220,7 @@ fn children(app: &mut App, ui: &mut Ui, path: &PathBuf, depth: usize) {
                     None => (icons::filled(icons::ICON_FOLDER), p.folder),
                 };
                 row(app, ui, Row {
-                    id: Id::unique(("nav-dir", &k)),
+                    id: Id::new(("nav-dir", &k)),
                     depth,
                     icon,
                     icon_color: color,

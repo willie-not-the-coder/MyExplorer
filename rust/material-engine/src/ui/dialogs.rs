@@ -51,7 +51,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let p = app.pal;
     let mut keep = true;
     let mut next: Option<Dialog> = None;
-    let resp = Modal::new(Id::unique("modal-dialog"))
+    let resp = Modal::new(Id::new("modal-dialog"))
         .frame(dialog_frame(&p))
         .backdrop_color(p.scrim)
         .show(ctx, |ui| match &dialog {
@@ -538,7 +538,7 @@ fn conflict(app: &mut App, ctx: &egui::Context) {
     let src_name = util::file_name_of(&c.req.dst);
     let dst_dir = c.req.dst.parent().map(util::file_name_of).unwrap_or_default();
     let (ss, ds, sm, dm) = (c.req.src_size, c.req.dst_size, c.req.src_modified, c.req.dst_modified);
-    Modal::new(Id::unique("conflict-dialog"))
+    Modal::new(Id::new("conflict-dialog"))
         .frame(dialog_frame(&p))
         .backdrop_color(p.scrim)
         .show(ctx, |ui| {
@@ -635,7 +635,7 @@ pub fn progress(app: &mut App, ctx: &egui::Context) {
     }
     let screen = ctx.content_rect();
     let mut any_running = false;
-    egui::Area::new(Id::unique("ops-progress"))
+    egui::Area::new(Id::new("ops-progress"))
         .order(egui::Order::Foreground)
         .anchor(Align2::RIGHT_BOTTOM, vec2(-20.0, -44.0))
         .show(ctx, |ui| {
@@ -693,7 +693,7 @@ pub fn progress(app: &mut App, ctx: &egui::Context) {
 
 /// Id of the "details expanded" flag of an operation card.
 fn details_id(op: u64) -> Id {
-    Id::unique(("op-details", op))
+    Id::new(("op-details", op))
 }
 
 fn op_card(app: &mut App, ui: &mut Ui, op: &crate::fs::ops::OpHandle, v: &OpView, screen_w: f32) {
@@ -929,7 +929,7 @@ pub fn toasts(app: &mut App, ctx: &egui::Context) {
     let p = app.pal;
     let inverse_bg = if p.dark { p.on_surface } else { Color32::from_rgb(0x31, 0x30, 0x33) };
     let inverse_fg = if p.dark { p.surface } else { Color32::from_rgb(0xF4, 0xEF, 0xF4) };
-    egui::Area::new(Id::unique("toasts"))
+    egui::Area::new(Id::new("toasts"))
         .order(egui::Order::Tooltip)
         .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -48.0))
         .show(ctx, |ui| {
@@ -951,7 +951,7 @@ pub fn drag_ghost(app: &App, ctx: &egui::Context) {
     let Some(payload) = egui::DragAndDrop::payload::<DragPayload>(ctx) else { return };
     let Some(pos) = ctx.pointer_latest_pos() else { return };
     let p = app.pal;
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("drag-ghost")));
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("drag-ghost")));
     let copy = ctx.input(|i| i.modifiers.command);
     let n = payload.paths.len();
     let label = if n == 1 {

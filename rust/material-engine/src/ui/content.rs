@@ -534,14 +534,14 @@ fn paint_marquee(app: &App, ui: &Ui, origin: Pos2) {
 fn rename_editor(app: &mut App, ui: &mut Ui, rect: Rect, multiline: bool) {
     let ti = app.active;
     let p = app.pal;
-    let id = Id::unique(("rename", app.tabs[ti].id));
+    let id = Id::new(("rename", app.tabs[ti].id));
     let Some(r) = app.tabs[ti].rename.as_mut() else { return };
     let mut text = r.text.clone();
     ui.painter().rect_filled(rect, widgets::ui_radius(4), p.surface_lowest);
     let edit = if multiline {
-        TextEdit::multiline(&mut text).desired_rows(2).align(egui::Align2::CENTER_TOP)
+        TextEdit::multiline(&mut text).desired_rows(2).horizontal_align(egui::Align::Center).vertical_align(egui::Align::Min)
     } else {
-        TextEdit::singleline(&mut text).align(egui::Align2::LEFT_CENTER)
+        TextEdit::singleline(&mut text).horizontal_align(egui::Align::Min).vertical_align(egui::Align::Center)
     };
     let resp = ui.put(
         rect,
@@ -742,7 +742,7 @@ fn details(app: &mut App, ui: &mut Ui) {
         for pos in first..last {
             let idx = app.tabs[ti].view[pos];
             let r = geo.item_rect(pos);
-            let resp = ui.interact(r, Id::unique(("item", tab_id, idx)), Sense::click_and_drag());
+            let resp = ui.interact(r, Id::new(("item", tab_id, idx)), Sense::click_and_drag());
             let e = &app.tabs[ti].entries[idx as usize];
             let sel = app.tabs[ti].is_selected(idx);
             let focus = o.kb_focus && app.tabs[ti].focus == Some(idx);
@@ -806,7 +806,7 @@ fn details_header(app: &mut App, ui: &mut Ui, cols: &[Col], at: Pos2, width: f32
     ui.painter().rect_filled(hr, 0, p.card);
     ui.painter().hline(hr.x_range(), hr.max.y - 0.5, Stroke::new(1.0, p.outline_variant.gamma_multiply(0.7)));
     // Header context menu (columns).
-    let bg = ui.interact(hr, Id::unique("details-header-bg"), Sense::click());
+    let bg = ui.interact(hr, Id::new("details-header-bg"), Sense::click());
     let loc = app.tabs[ti].loc.clone();
     bg.context_menu(|ui| {
         widgets::menu_frame(ui, 220.0);
@@ -837,7 +837,7 @@ fn details_header(app: &mut App, ui: &mut Ui, cols: &[Col], at: Pos2, width: f32
     for (k, col) in cols.iter().enumerate() {
         let w = col.width(&app.s.columns);
         let cell = Rect::from_min_size(pos2(x, at.y), vec2(w, h));
-        let resp = ui.interact(cell.shrink2(vec2(3.0, 0.0)), Id::unique(("hdr", k)), Sense::click());
+        let resp = ui.interact(cell.shrink2(vec2(3.0, 0.0)), Id::new(("hdr", k)), Sense::click());
         if resp.hovered() {
             ui.painter().rect_filled(cell.shrink2(vec2(2.0, 4.0)), widgets::ui_radius(6), p.hover());
         }
@@ -867,7 +867,7 @@ fn details_header(app: &mut App, ui: &mut Ui, cols: &[Col], at: Pos2, width: f32
         });
         // Resize handle on the right edge.
         let handle = Rect::from_center_size(pos2(cell.max.x, cell.center().y), vec2(8.0, h));
-        let hresp = ui.interact(handle, Id::unique(("hdr-resize", k)), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeColumn);
+        let hresp = ui.interact(handle, Id::new(("hdr-resize", k)), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeColumn);
         let line_col = if hresp.hovered() || hresp.dragged() { p.primary } else { p.outline_variant.gamma_multiply(0.8) };
         ui.painter().vline(cell.max.x, cell.y_range().shrink(9.0), Stroke::new(1.0, line_col));
         if hresp.dragged() {
@@ -950,7 +950,7 @@ fn list(app: &mut App, ui: &mut Ui) {
                 }
                 let idx = app.tabs[ti].view[pos];
                 let r = geo.item_rect(pos);
-                let resp = ui.interact(r, Id::unique(("item", tab_id, idx)), Sense::click_and_drag());
+                let resp = ui.interact(r, Id::new(("item", tab_id, idx)), Sense::click_and_drag());
                 let e = &app.tabs[ti].entries[idx as usize];
                 let sel = app.tabs[ti].is_selected(idx);
                 let focus = o.kb_focus && app.tabs[ti].focus == Some(idx);
@@ -1068,7 +1068,7 @@ fn grid(app: &mut App, ui: &mut Ui) {
                 }
                 let idx = app.tabs[ti].view[pos];
                 let r = geo.item_rect(pos).shrink(3.0);
-                let resp = ui.interact(r, Id::unique(("item", tab_id, idx)), Sense::click_and_drag());
+                let resp = ui.interact(r, Id::new(("item", tab_id, idx)), Sense::click_and_drag());
                 let e = &app.tabs[ti].entries[idx as usize];
                 let sel = app.tabs[ti].is_selected(idx);
                 let focus = o.kb_focus && app.tabs[ti].focus == Some(idx);
@@ -1221,7 +1221,7 @@ pub fn ctrl_wheel(app: &mut App, ui: &Ui) {
         return;
     }
     let step: i32 = if zoom > 1.0 { -1 } else { 1 };
-    let id = Id::unique("ctrl-wheel-last");
+    let id = Id::new("ctrl-wheel-last");
     let now = ui.input(|i| i.time);
     let last = ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(0.0);
     if now - last < 0.18 {

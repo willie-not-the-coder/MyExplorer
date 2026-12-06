@@ -116,7 +116,7 @@ pub fn show(app: &mut App, ui: &mut Ui) -> bool {
     let tw = bar.width() / n;
     for (i, c) in OptCat::ALL.iter().enumerate() {
         let r = egui::Rect::from_min_size(pos2(bar.min.x + tw * i as f32, bar.min.y), vec2(tw, bar.height()));
-        let resp = ui.interact(r, egui::Id::unique(("opt-tab", i)), Sense::click());
+        let resp = ui.interact(r, egui::Id::new(("opt-tab", i)), Sense::click());
         let active = app.options_tab == *c;
         if resp.hovered() {
             ui.painter().rect_filled(r.shrink2(vec2(2.0, 2.0)), widgets::ui_radius(8), p.hover());
@@ -441,7 +441,7 @@ fn search(app: &mut App, ui: &mut Ui) {
         if let Some(cur) = app.tab().loc.path().map(|x| x.to_path_buf()) {
             if widgets::outlined_button(ui, t("Add current folder")).clicked() {
                 let msg = add_index_root(app, cur);
-                ui.ctx().data_mut(|d| d.insert_temp(Id::unique("index-add-msg"), msg));
+                ui.ctx().data_mut(|d| d.insert_temp(Id::new("index-add-msg"), msg));
             }
         }
         if widgets::outlined_button(ui, t("Rebuild index")).clicked() {
@@ -467,8 +467,8 @@ pub fn add_index_root(app: &mut App, path: std::path::PathBuf) -> Option<String>
 /// Typed path / Browse... / drives.
 fn add_index_folder(app: &mut App, ui: &mut Ui) {
     let p = app.pal;
-    let text_id = Id::unique("index-add-text");
-    let msg_id = Id::unique("index-add-msg");
+    let text_id = Id::new("index-add-text");
+    let msg_id = Id::new("index-add-msg");
     let mut text: String = ui.ctx().data(|d| d.get_temp(text_id)).unwrap_or_default();
     let mut msg: Option<String> = ui.ctx().data(|d| d.get_temp(msg_id)).unwrap_or_default();
     let mut add: Option<std::path::PathBuf> = None;
@@ -531,7 +531,7 @@ fn index_limit(app: &mut App, ui: &mut Ui) {
     if app.s.index_max_mb == 0 {
         return;
     }
-    let id = Id::unique("index-max-mb");
+    let id = Id::new("index-max-mb");
     let mut text: String = ui
         .ctx()
         .data(|d| d.get_temp::<String>(id))
@@ -542,7 +542,7 @@ fn index_limit(app: &mut App, ui: &mut Ui) {
         ui.label(t("Maximum size"));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(t("MB"));
-            let resp = ui.add(egui::TextEdit::singleline(&mut text).desired_width(90.0).align(egui::Align2::RIGHT_CENTER));
+            let resp = ui.add(egui::TextEdit::singleline(&mut text).desired_width(90.0).horizontal_align(egui::Align::Max).vertical_align(egui::Align::Center));
             let commit = resp.lost_focus() || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
             match text.trim().replace([' ', '\u{a0}'], "").parse::<u64>() {
                 Ok(v) if (8..=1_048_576).contains(&v) => {

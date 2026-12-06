@@ -104,6 +104,32 @@ win_deps = cargo.get("target", {}).get("cfg(windows)", {}).get("dependencies", {
 win_features = win_deps.get("windows", {}).get("features", [])
 require("Win32_System_Registry" in win_features and "Win32_System_LibraryLoader" in win_features,
         "Windows registry/dynamic composition API features are missing")
+require("Win32_Security" in win_features and "Win32_UI_Shell_Common" in win_features,
+        "Windows CreateFileW and Shell Common APIs are missing required feature gates")
+
+# Compile compatibility with the pinned eframe/egui 0.36.2 + windows 0.61 API.
+rs_sources = "\n".join(
+    path.read_text(encoding="utf-8", errors="replace")
+    for path in (ROOT / "rust/material-engine/src").rglob("*.rs")
+)
+require("Id::unique(" not in rs_sources and "egui::Id::unique(" not in rs_sources,
+        "egui 0.37+ Id::unique calls remain despite the 0.36.2 dependency")
+require("scope_id()" not in rs_sources,
+        "egui 0.37+ Ui::scope_id calls remain despite the 0.36.2 dependency")
+require(".align(" not in rs_sources,
+        "TextEdit::align calls are not compatible with the pinned egui 0.36.2 API")
+require("FontInsert::new" not in fonts and "InsertFontFamily" not in fonts and "FontPriority" not in fonts,
+        "Newer FontInsert API remains in the egui 0.36.2 font loader")
+require("FontDefinitions" in fonts and "defs.font_data.insert" in fonts and "ctx.set_fonts(defs)" in fonts,
+        "Fallback fonts are not installed through egui 0.36 FontDefinitions")
+require("windows::Win32::Foundation::{BOOL" not in windows and "-> i32;" in windows,
+        "Legacy Foundation::BOOL import remains in the SetWindowCompositionAttribute ABI")
+require("Error::from_thread()" not in windows and "Error::from_win32()" in windows,
+        "Unsupported windows-core Error::from_thread call remains")
+require("clipboard_shortcuts:" not in read("rust/material-engine/src/main.rs"),
+        "NativeOptions uses clipboard_shortcuts, which is absent in eframe 0.36.2")
+require("fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>)" in read("rust/material-engine/src/main.rs"),
+        "eframe glow shutdown callback does not match the pinned 0.36.2 trait")
 
 # Rust source is authoritative; the old C++ implementation is not in build steps.
 require("cargo build --locked" in build and "--bin MyExplorer-portable" in build,

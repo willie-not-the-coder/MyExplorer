@@ -668,7 +668,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let width = (screen.width() - 80.0).clamp(320.0, 680.0);
     let pos = pos2(screen.center().x - width / 2.0, screen.min.y + 52.0);
     let mut chosen: Option<(Item, bool)> = None;
-    let area = egui::Area::new(Id::unique("quick-palette"))
+    let area = egui::Area::new(Id::new("quick-palette"))
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
         .show(ctx, |ui| {
@@ -684,7 +684,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
                     ui.painter().rect_filled(row, widgets::ui_radius(12), p.surface_lowest);
                     icons::paint(ui.painter(), pos2(row.min.x + 22.0, row.center().y), icons::ICON_SEARCH, 20.0, p.primary);
-                    let id = Id::unique("quick-palette-input");
+                    let id = Id::new("quick-palette-input");
                     let ps = app.palette.as_mut().unwrap();
                     let inner = Rect::from_min_max(pos2(row.min.x + 44.0, row.min.y + 4.0), pos2(row.max.x - 10.0, row.max.y - 4.0));
                     let resp = ui.put(
@@ -695,7 +695,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                             .font(theme::body(15.0))
                             .text_color(p.on_surface)
                             .hint_text(egui::RichText::new(t("Search files, folders and places… (> for commands)")).color(p.on_surface_variant))
-                            .align(Align2::LEFT_CENTER)
+                            .horizontal_align(egui::Align::Min).vertical_align(egui::Align::Center)
                             .desired_width(inner.width()),
                     );
                     if ps.focus {

@@ -173,7 +173,7 @@ pub fn show(app: &mut App, ui: &mut Ui, close: &mut bool) -> Option<Job> {
     let w = bar.width() / LEVELS as f32;
     for l in 0..LEVELS as u8 {
         let cell = egui::Rect::from_min_size(pos2(bar.min.x + w * l as f32, bar.min.y), vec2(w, bar.height()));
-        let resp = ui.interact(cell, egui::Id::unique(("compress-level", l)), Sense::click());
+        let resp = ui.interact(cell, egui::Id::new(("compress-level", l)), Sense::click());
         let sel = c.level == l;
         if sel {
             ui.painter().rect_filled(cell.shrink(3.0), widgets::ui_radius(15), p.secondary_container);
