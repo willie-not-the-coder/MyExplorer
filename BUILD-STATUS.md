@@ -1,5 +1,5 @@
 # Build status
 
-BUILD_PATCH05 source updates are packaged. The GitHub Actions build should compile the Windows PE resource step (requires the configured MinGW `windres` tool). CI compilation, unit tests and packaging are not proof of interactive Windows startup; collect `%LOCALAPPDATA%\MyExplorer\logs\startup.log` after launching the executable to diagnose any remaining host-specific exit.
+BUILD_PATCH06 replaces Patch05's brittle GNU objdump text matching with a PowerShell PE parser that reads the executable's resource data-directory and verifies numeric RT_GROUP_ICON (14) and RT_ICON (3) resource types directly. GitHub Actions must confirm the script on the Windows runner.
 
-BUILD_PATCH05 also removes startup-time known-folder discovery from UI rendering and avoids synchronous metadata probes for restored/command-line paths. Windows runtime launch must still be tested on the affected system.
+The user's separate portable-executable failure reports Windows exception 0xC0000409 at offset 0x00000000006C8195. This is not attributable to a specific source function from the event text alone. Runtime diagnosis remains open pending %LOCALAPPDATA%\MyExplorer\logs\startup.log and, if necessary, a Windows Error Reporting LocalDumps dump. See BUILD-PATCH06.md.
