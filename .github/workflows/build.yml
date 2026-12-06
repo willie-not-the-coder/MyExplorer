@@ -69,6 +69,19 @@ jobs:
           $version = (Get-Content -Raw build/build-version.txt).Trim()
           if ([string]::IsNullOrWhiteSpace($version)) { throw 'Build version stamp is empty.' }
 
+      - name: Stage portable executable in the release directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $buildExe = 'build/MyExplorer-portable.exe'
+          if (!(Test-Path -LiteralPath $buildExe -PathType Leaf)) { throw 'Portable build output is missing before staging.' }
+          if ((Get-Item -LiteralPath $buildExe).Length -lt 500000) { throw 'Portable build output is unexpectedly small before staging.' }
+          if (Test-Path -LiteralPath 'dist') { Remove-Item -LiteralPath 'dist' -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
+          Copy-Item -LiteralPath $buildExe -Destination 'dist/MyExplorer-portable.exe' -Force
+          if (!(Test-Path -LiteralPath 'dist/MyExplorer-portable.exe' -PathType Leaf)) { throw 'Failed to stage MyExplorer-portable.exe in dist.' }
+          if ((Get-Item -LiteralPath 'dist/MyExplorer-portable.exe').Length -ne (Get-Item -LiteralPath $buildExe).Length) { throw 'Staged portable executable size does not match the build output.' }
+
       - name: Build MyExplorer installer
         shell: pwsh
         run: |

@@ -246,6 +246,15 @@ require("MyExplorer-release-windows-x64.zip" not in workflow_text,
         "Release workflow still generates an extra executable bundle not requested")
 require("dist/MyExplorer-portable.exe" in workflow_text and "dist/MyExplorer-installer.exe" in workflow_text,
         "Workflow artifact does not upload the two final executables")
+require("Stage portable executable in the release directory" in workflow_text and
+        "Copy-Item -LiteralPath $buildExe -Destination 'dist/MyExplorer-portable.exe'" in workflow_text,
+        "Workflow does not stage the successfully built portable EXE into dist before final release validation")
+require("Remove-Item -LiteralPath 'dist' -Recurse -Force" in workflow_text and
+        "New-Item -ItemType Directory -Force -Path 'dist'" in workflow_text and
+        "Length -ne (Get-Item -LiteralPath $buildExe).Length" in workflow_text,
+        "Portable staging does not clear stale release files, create dist, and verify byte-for-byte size")
+require(workflow_text.index("Verify portable executable") < workflow_text.index("Stage portable executable in the release directory") < workflow_text.index("Build MyExplorer installer"),
+        "Portable executable is not staged after build verification and before installer compilation")
 require("cargo test --locked" in workflow_text and "cargo generate-lockfile" in workflow_text,
         "Windows CI does not lock dependencies before compiling/tests")
 require("win32-gnu" in build or "x86_64-pc-windows-gnu" in build,
