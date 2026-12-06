@@ -9,9 +9,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub const NONE: u32 = u32::MAX;
+pub const LONG_PRESS_RENAME_DELAY: Duration = Duration::from_millis(700);
+pub const SLOW_CLICK_RENAME_MIN: Duration = Duration::from_millis(550);
+pub const SLOW_CLICK_RENAME_MAX: Duration = Duration::from_secs(3);
 
 pub struct Rename {
     pub idx: u32,
@@ -67,6 +70,8 @@ pub struct Tab {
     pub address_edit: Option<String>,
     pub address_focus_pending: bool,
     pub rename: Option<Rename>,
+    pub last_item_click: Option<(PathBuf, Instant)>,
+    pub rename_press: Option<(PathBuf, egui::Pos2, Instant)>,
     pub scroll_to_focus: bool,
     pub reset_scroll: bool,
     pub typeahead: String,
@@ -117,6 +122,8 @@ impl Tab {
             address_edit: None,
             address_focus_pending: false,
             rename: None,
+            last_item_click: None,
+            rename_press: None,
             scroll_to_focus: false,
             reset_scroll: true,
             typeahead: String::new(),
@@ -150,6 +157,8 @@ impl Tab {
         self.snapshot = false;
         self.error = None;
         self.rename = None;
+        self.last_item_click = None;
+        self.rename_press = None;
         self.marquee = None;
         self.reset_scroll = true;
         self.from_index = false;
@@ -224,7 +233,7 @@ impl Tab {
         let cmp = |a: &u32, b: &u32| -> Ordering {
             let ea = &entries[*a as usize];
             let eb = &entries[*b as usize];
-            let o = eb.is_dir.cmp(&ea.is_dir).then_with(|| match col {
+            let o = match col {
                 SortColumn::Name => Ordering::Equal,
                 SortColumn::Modified => ea.modified.cmp(&eb.modified),
                 SortColumn::Created => ea.created.cmp(&eb.created),
@@ -247,7 +256,7 @@ impl Tab {
                     let lb = eb.extra.as_ref().map(|x| x.deleted).unwrap_or(0);
                     la.cmp(&lb)
                 }
-            });
+            };
             let o = o.then_with(|| natural_cmp(&ea.name, &eb.name));
             if asc {
                 o
@@ -270,6 +279,7 @@ impl Tab {
                 *s = false;
             }
         }
+
         self.sel_count = self.sel.iter().filter(|s| **s).count();
         self.view = v;
         self.pos_of = pos_of;
@@ -473,6 +483,66 @@ impl Tab {
             .find(|&p| self.entries[self.view[p] as usize].name.to_lowercase().starts_with(&probe));
         if let Some(p) = found {
             self.move_focus_to(p, false, false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Tab;
+    use crate::model::{FileEntry, Location, SortColumn, SortSpec};
+    use std::path::PathBuf;
+
+    #[test]
+    fn sort_options_order_files_and_folders_by_the_selected_key() {
+        let mut tab = Tab::new(0, Location::Home);
+        tab.entries = vec![
+            FileEntry {
+                name: "z-folder".into(),
+                path: PathBuf::from(r"C:\folder"),
+                is_dir: true,
+                size: 0,
+                modified: 20,
+                created: 20,
+                attrs: 0,
+                ext: "".into(),
+                extra: Some(Box::new(crate::model::EntryExtra {
+                    location: "z".into(),
+                    deleted: 20,
+                    ..Default::default()
+                })),
+            },
+            FileEntry {
+                name: "a-file.txt".into(),
+                path: PathBuf::from(r"C:\file.txt"),
+                is_dir: false,
+                size: 1,
+                modified: 10,
+                created: 10,
+                attrs: 0,
+                ext: "txt".into(),
+                extra: Some(Box::new(crate::model::EntryExtra {
+                    location: "a".into(),
+                    deleted: 10,
+                    ..Default::default()
+                })),
+            },
+        ];
+        tab.sel = vec![false; tab.entries.len()];
+        let cases = [
+            (SortColumn::Name, vec![1, 0]),
+            (SortColumn::Modified, vec![1, 0]),
+            (SortColumn::Created, vec![1, 0]),
+            (SortColumn::Size, vec![0, 1]),
+            (SortColumn::Type, vec![0, 1]),
+            (SortColumn::Location, vec![1, 0]),
+            (SortColumn::Deleted, vec![1, 0]),
+        ];
+
+        for (column, expected) in cases {
+            tab.sort = SortSpec { column, ascending: true };
+            tab.rebuild_view(false);
+            assert_eq!(tab.view, expected, "sort column: {column:?}");
         }
     }
 }

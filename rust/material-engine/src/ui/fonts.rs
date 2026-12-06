@@ -2,11 +2,23 @@
 //! are read in the background and merged into FontDefinitions when ready.
 
 use crate::ui::theme::FONT_SEMIBOLD;
+use egui::epaint::text::{FontInsert, FontPriority};
 use egui::{FontData, FontDefinitions, FontFamily};
 use std::sync::Arc;
 
 fn read_first(cands: Vec<std::path::PathBuf>) -> Option<Vec<u8>> {
     cands.into_iter().find_map(|p| std::fs::read(p).ok())
+}
+
+fn insert_font(definitions: &mut FontDefinitions, font: FontInsert) {
+    for family in font.families {
+        let fonts = definitions.families.entry(family.family).or_default();
+        match family.priority {
+            FontPriority::Highest => fonts.insert(0, font.name.clone()),
+            FontPriority::Lowest => fonts.push(font.name.clone()),
+        }
+    }
+    definitions.font_data.insert(font.name, Arc::new(font.data));
 }
 
 /// Fallback fonts are retained so a font-family change can rebuild all faces.
@@ -58,9 +70,8 @@ fn install_base(ctx: &egui::Context, family: crate::settings::FontFamilyChoice) 
         semi.insert(0, "ui-semibold".into());
     }
 
-    // egui 0.36 has no Context::add_font/FontInsert API. Add the fallbacks to
-    // the existing font definitions, at the end of both families (lowest
-    // priority), and install the complete definition set in one operation.
+    // Keep every custom font in this replacement set; Context::add_font may
+    // deduplicate against the active set even when set_fonts is replacing it.
     for (name, bytes, index) in FALLBACKS.lock().iter() {
         let mut data = FontData::from_owned(bytes.clone());
         data.index = *index;
@@ -75,11 +86,12 @@ fn install_base(ctx: &egui::Context, family: crate::settings::FontFamilyChoice) 
 
     defs.families.insert(FontFamily::Proportional, prop);
     defs.families.insert(FontFamily::Name(FONT_SEMIBOLD.into()), semi);
+    insert_font(&mut defs, egui_material_icons::font_insert());
+    insert_font(&mut defs, egui_material_icons::font_insert_outlined());
     for data in defs.font_data.values_mut() {
         crate::ui::textrender::tweak(&mut Arc::make_mut(data).tweak);
     }
     ctx.set_fonts(defs);
-    egui_material_icons::initialize(ctx);
 }
 
 /// Merge newly loaded fallback faces and reinstall without losing the user's
@@ -98,4 +110,27 @@ pub fn add_fallbacks(ctx: &egui::Context, list: Vec<(String, Vec<u8>, u32)>) {
     }
     let family = *SELECTED_FAMILY.lock();
     install_base(ctx, family);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::install_base;
+
+    #[test]
+    fn outlined_icons_render_after_font_reinstallation() {
+        let ctx = egui::Context::default();
+        let icon = egui_material_icons::icons::ICON_DRAFT.outlined();
+
+        for _ in 0..2 {
+            install_base(&ctx, crate::settings::FontFamilyChoice::System);
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.label(
+                    egui::RichText::new(icon.codepoint)
+                        .font(egui::FontId::new(18.0, icon.font_family())),
+                );
+            });
+            output.textures_delta.set.clear();
+            output.textures_delta.free.clear();
+        }
+    }
 }

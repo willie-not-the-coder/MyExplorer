@@ -684,7 +684,7 @@ fn appearance(app: &mut App, ui: &mut Ui) {
                 &mut app.s.lang,
                 &[(None, t("Automatic")), (Some(Lang::En), "English"), (Some(Lang::Fr), "Français")],
             );
-            segmented(ui, t("UI scale"), &mut app.s.ui_scale, &[(0.9, "90%"), (1.0, "100%"), (1.1, "110%"), (1.25, "125%")]);
+            segmented(ui, t("UI scale"), &mut app.s.ui_scale, &[(0.9, "100%"), (1.0, "110%"), (1.1, "120%"), (1.25, "140%")]);
             group(ui, t("Window and surfaces"));
             segmented(
                 ui, t("Corner style"), &mut app.s.corner_style,

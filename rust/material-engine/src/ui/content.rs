@@ -21,6 +21,15 @@ use egui::{
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+fn is_slow_second_click(previous: Option<&(PathBuf, Instant)>, path: &Path, now: Instant) -> bool {
+    previous.is_some_and(|(previous_path, clicked_at)| {
+        previous_path == path
+            && now.duration_since(*clicked_at) >= crate::tab::SLOW_CLICK_RENAME_MIN
+            && now.duration_since(*clicked_at) <= crate::tab::SLOW_CLICK_RENAME_MAX
+    })
+}
 
 #[derive(Clone, Copy)]
 struct Opts {
@@ -382,10 +391,44 @@ fn handle_item(app: &mut App, ui: &Ui, resp: &Response, idx: u32, o: &Opts) {
         let e = &app.tabs[ti].entries[idx as usize];
         (e.is_dir, e.path.clone())
     };
+    let can_rename = !matches!(app.tabs[ti].loc, Location::RecycleBin | Location::Archive { .. })
+        && !app.tabs[ti].entries[idx as usize].is_virtual();
+    let (primary_pressed, primary_down, pointer_pos) = ui.input(|i| {
+        (
+            i.pointer.button_pressed(egui::PointerButton::Primary),
+            i.pointer.button_down(egui::PointerButton::Primary),
+            i.pointer.interact_pos(),
+        )
+    });
+    if can_rename && primary_pressed && resp.hovered() {
+        if let Some(pos) = pointer_pos {
+            app.tabs[ti].rename_press = Some((path.clone(), pos, Instant::now()));
+        }
+    }
+    if let Some((pressed_path, start_pos, started)) = app.tabs[ti].rename_press.as_ref() {
+        if pressed_path == &path {
+            let moved = pointer_pos.is_none_or(|pos| pos.distance(*start_pos) > 5.0);
+            if !primary_down || resp.dragged() || moved {
+                app.tabs[ti].rename_press = None;
+            } else if can_rename && started.elapsed() >= crate::tab::LONG_PRESS_RENAME_DELAY {
+                app.tabs[ti].rename_press = None;
+                app.tabs[ti].select_only(idx);
+                app.tabs[ti].focus = Some(idx);
+                app.cmds.push(Cmd::Rename);
+            }
+        } else if !primary_down {
+            app.tabs[ti].rename_press = None;
+        }
+    }
     if o.single_click && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if resp.clicked() {
+        app.tabs[ti].rename_press = None;
+        let now = Instant::now();
+        let slow_rename = can_rename
+            && app.tabs[ti].is_selected(idx)
+            && is_slow_second_click(app.tabs[ti].last_item_click.as_ref(), &path, now);
         if app.tabs[ti].rename.as_ref().is_some_and(|r| r.idx != idx) {
             app.cmds.push(Cmd::CommitRename);
         }
@@ -395,8 +438,14 @@ fn handle_item(app: &mut App, ui: &Ui, resp: &Response, idx: u32, o: &Opts) {
                 .is_some_and(|pp| pp.x < resp.rect.min.x + 30.0);
         if checkbox_hit {
             app.tabs[ti].toggle(idx);
+        } else if slow_rename {
+            app.tabs[ti].select_only(idx);
+            app.tabs[ti].focus = Some(idx);
+            app.tabs[ti].last_item_click = None;
+            app.cmds.push(Cmd::Rename);
         } else {
             app.tabs[ti].click_select(idx, mods.command, mods.shift);
+            app.tabs[ti].last_item_click = Some((path.clone(), now));
             if o.single_click && !mods.command && !mods.shift {
                 app.cmds.push(Cmd::OpenSelected { new_tab: false });
             }
@@ -446,6 +495,40 @@ fn is_drop_target(ui: &Ui, resp: &Response, e: &FileEntry) -> bool {
         && resp.contains_pointer()
         && egui::DragAndDrop::payload::<DragPayload>(ui.ctx())
             .is_some_and(|p| !p.paths.iter().any(|x| x == &e.path))
+}
+
+#[cfg(test)]
+mod interaction_tests {
+    use super::is_slow_second_click;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn slow_second_click_renames_only_the_same_item_within_the_click_window() {
+        let path = PathBuf::from("C:/example.txt");
+        let now = Instant::now();
+
+        assert!(is_slow_second_click(
+            Some(&(path.clone(), now - Duration::from_millis(800))),
+            &path,
+            now
+        ));
+        assert!(!is_slow_second_click(
+            Some(&(path.clone(), now - Duration::from_millis(200))),
+            &path,
+            now
+        ));
+        assert!(!is_slow_second_click(
+            Some(&(path.clone(), now - Duration::from_secs(4))),
+            &path,
+            now
+        ));
+        assert!(!is_slow_second_click(
+            Some(&(PathBuf::from("C:/other.txt"), now - Duration::from_millis(800))),
+            &path,
+            now
+        ));
+    }
 }
 
 /// Background: click to deselect, marquee selection, context menu, drops.

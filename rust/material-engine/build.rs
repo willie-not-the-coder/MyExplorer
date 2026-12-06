@@ -1,5 +1,6 @@
 use std::env;
 use std::path::PathBuf;
+use std::process::Command;
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
@@ -12,7 +13,6 @@ fn main() {
     println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_OS");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    println!("cargo:warning=MyExplorer resource build script active; target={target_os}");
     if target_os != "windows" {
         return;
     }
@@ -45,8 +45,6 @@ fn main() {
             panic!("MyExplorer.ico contains an invalid image payload at entry {index}");
         }
     }
-    println!("cargo:warning=Validated MyExplorer.ico directory: {icon_count} image sizes");
-
     // The egui window icon only affects the live window. This resource adds
     // RT_GROUP_ICON/RT_ICON to the PE executable so Explorer, taskbar pins,
     // shortcuts and installer-created thumbnails resolve the actual icon.
@@ -60,6 +58,32 @@ fn main() {
         .set("ProductName", "MyExplorer")
         .set("InternalName", "MyExplorer")
         .set("OriginalFilename", "MyExplorer-portable.exe");
-    resource.compile().expect("failed to embed MyExplorer.ico and manifest into the Windows executable");
-    println!("cargo:warning=MYEXPLORER_PE_RESOURCES_EMBEDDED: RT_GROUP_ICON=14, RT_ICON=3, RT_MANIFEST=24");
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    if target_env == "gnu" {
+        let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+        let resource_file = out_dir.join("resource.rc");
+        let resource_object = out_dir.join("resource.o");
+        resource
+            .write_resource_file(&resource_file)
+            .expect("failed to write Windows resource file");
+
+        let windres = if cfg!(windows) { "windres.exe" } else { "windres" };
+        let status = Command::new(windres)
+            .arg(format!("-I{}", manifest_dir.display()))
+            .arg(&resource_file)
+            .arg(&resource_object)
+            .status()
+            .expect("failed to run windres");
+        if !status.success() {
+            panic!("windres failed to compile MyExplorer Windows resources");
+        }
+        println!(
+            "cargo:rustc-link-arg-bin=MyExplorer-portable={}",
+            resource_object.display()
+        );
+    } else {
+        resource
+            .compile()
+            .expect("failed to embed MyExplorer.ico and manifest into the Windows executable");
+    }
 }
