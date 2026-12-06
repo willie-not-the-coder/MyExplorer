@@ -19,7 +19,7 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Rust stable and GNU target
         uses: dtolnay/rust-toolchain@stable
@@ -29,9 +29,9 @@ jobs:
       - name: Install MSYS2 MinGW toolchain
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
-          install: mingw-w64-x86_64-gcc
+          install: mingw-w64-ucrt-x86_64-gcc
           path-type: inherit
 
       - name: Resolve and test locked Rust dependencies
@@ -115,7 +115,7 @@ jobs:
           $wanted = @('MyExplorer-installer.exe', 'MyExplorer-portable.exe') | Sort-Object
           if (Compare-Object -ReferenceObject $wanted -DifferenceObject $actual) { throw "Unexpected files in dist: $($actual -join ', ')" }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: MyExplorer-windows-x64
           path: |
