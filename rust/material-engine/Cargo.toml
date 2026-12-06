@@ -34,7 +34,7 @@ sevenz-rust2 = "0.25"
 sha2 = "0.10"
 tar = "0.4"
 trash = "5.2"
-ureq = { version = "3.1", features = ["json"] }
+ureq = { version = "3.1", features = ["json", "platform-verifier"] }
 zip = { version = "9.9", features = ["aes-crypto", "deflate", "zstd"] }
 
 [target.'cfg(unix)'.dependencies]

@@ -244,7 +244,7 @@ impl Default for Settings {
                 Accent::Rgb(ACCENTS[0].0, ACCENTS[0].1, ACCENTS[0].2)
             },
             lang: None,
-            ui_scale: 1.0,
+            ui_scale: 0.9,
             show_hidden: false,
             show_extensions: true,
             checkboxes: false,

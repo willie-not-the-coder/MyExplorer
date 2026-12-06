@@ -244,11 +244,11 @@ pub fn palette(seed: [u8; 3], dark: bool) -> Palette {
 pub const FONT_SEMIBOLD: &str = "semibold";
 
 pub fn semibold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(FONT_SEMIBOLD.into()))
+    FontId::new(size + 1.0, FontFamily::Name(FONT_SEMIBOLD.into()))
 }
 
 pub fn body(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Proportional)
+    FontId::new(size + 1.0, FontFamily::Proportional)
 }
 
 fn corner_radius_for_windows(
@@ -393,11 +393,11 @@ pub fn apply(ctx: &egui::Context, p: &Palette, corner_style: crate::settings::Co
         ..egui::style::ScrollStyle::floating()
     };
     style.text_styles = [
-        (TextStyle::Small, FontId::new(11.5, FontFamily::Proportional)),
-        (TextStyle::Body, FontId::new(13.5, FontFamily::Proportional)),
-        (TextStyle::Button, FontId::new(13.5, FontFamily::Proportional)),
-        (TextStyle::Heading, FontId::new(20.0, FontFamily::Name(FONT_SEMIBOLD.into()))),
-        (TextStyle::Monospace, FontId::new(12.5, FontFamily::Monospace)),
+        (TextStyle::Small, FontId::new(12.5, FontFamily::Proportional)),
+        (TextStyle::Body, FontId::new(14.5, FontFamily::Proportional)),
+        (TextStyle::Button, FontId::new(14.5, FontFamily::Proportional)),
+        (TextStyle::Heading, FontId::new(21.0, FontFamily::Name(FONT_SEMIBOLD.into()))),
+        (TextStyle::Monospace, FontId::new(13.5, FontFamily::Monospace)),
     ]
     .into();
     style.interaction.tooltip_delay = 0.6;

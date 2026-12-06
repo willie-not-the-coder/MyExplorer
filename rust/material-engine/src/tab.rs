@@ -9,9 +9,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub const NONE: u32 = u32::MAX;
+pub const LONG_PRESS_RENAME_DELAY: Duration = Duration::from_millis(700);
+pub const SLOW_CLICK_RENAME_MIN: Duration = Duration::from_millis(550);
+pub const SLOW_CLICK_RENAME_MAX: Duration = Duration::from_secs(3);
 
 pub struct Rename {
     pub idx: u32,
@@ -67,6 +70,8 @@ pub struct Tab {
     pub address_edit: Option<String>,
     pub address_focus_pending: bool,
     pub rename: Option<Rename>,
+    pub last_item_click: Option<(PathBuf, Instant)>,
+    pub rename_press: Option<(PathBuf, egui::Pos2, Instant)>,
     pub scroll_to_focus: bool,
     pub reset_scroll: bool,
     pub typeahead: String,
@@ -117,6 +122,8 @@ impl Tab {
             address_edit: None,
             address_focus_pending: false,
             rename: None,
+            last_item_click: None,
+            rename_press: None,
             scroll_to_focus: false,
             reset_scroll: true,
             typeahead: String::new(),
@@ -150,6 +157,8 @@ impl Tab {
         self.snapshot = false;
         self.error = None;
         self.rename = None;
+        self.last_item_click = None;
+        self.rename_press = None;
         self.marquee = None;
         self.reset_scroll = true;
         self.from_index = false;

@@ -166,7 +166,7 @@ pub fn check(manual: bool, include_pre: bool, delay: Duration) {
         *s = State::Checking { manual };
     }
     crate::events::request_repaint();
-    std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("update-check".into())
         .spawn(move || {
             std::thread::sleep(delay);
@@ -185,8 +185,14 @@ pub fn check(manual: bool, include_pre: bool, delay: Duration) {
                 Err(e) if manual => State::Error(format!("{}: {e}", t("Could not check for updates"))),
                 Err(_) => State::Idle,
             });
-        })
-        .ok();
+        });
+    if let Err(error) = spawned {
+        set_state(if manual {
+            State::Error(format!("{}: {error}", t("Could not check for updates")))
+        } else {
+            State::Idle
+        });
+    }
 }
 
 /// Downloads, verifies and installs `release`, then reports `Ready`.
@@ -202,7 +208,7 @@ pub fn install(release: Release) {
         *s = State::Downloading { release: release.clone(), done: 0, total: release.exe_size };
     }
     crate::events::request_repaint();
-    std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("update-install".into())
         .spawn(move || {
             let r = download_and_swap(&release);
@@ -210,8 +216,10 @@ pub fn install(release: Release) {
                 Ok(exe) => State::Ready { exe, version: release.version.clone() },
                 Err(e) => State::Error(format!("{}: {e}", t("The update failed"))),
             });
-        })
-        .ok();
+        });
+    if let Err(error) = spawned {
+        set_state(State::Error(format!("{}: {error}", t("The update failed"))));
+    }
 }
 
 fn sha256_hex(path: &Path) -> std::io::Result<String> {

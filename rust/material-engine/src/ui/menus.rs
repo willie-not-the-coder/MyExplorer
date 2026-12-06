@@ -244,6 +244,10 @@ pub fn item_menu(app: &mut App, ui: &mut Ui) {
     }
     quick_row(app, ui, single);
 
+    if menu_item(ui, Some(icons::ICON_LINK), t("Copy as path"), Some("Ctrl+Shift+C"), true).clicked() {
+        app.cmds.push(Cmd::CopyPath);
+    }
+    menu_separator(ui);
     if menu_item(ui, Some(icons::ICON_OPEN_IN_NEW), t("Open"), Some("Enter"), true).clicked() {
         app.cmds.push(Cmd::OpenSelected { new_tab: false });
     }

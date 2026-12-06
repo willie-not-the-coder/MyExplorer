@@ -123,12 +123,14 @@ mod tests {
 
         for _ in 0..2 {
             install_base(&ctx, crate::settings::FontFamilyChoice::System);
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.label(
                     egui::RichText::new(icon.codepoint)
                         .font(egui::FontId::new(18.0, icon.font_family())),
                 );
             });
+            output.textures_delta.set.clear();
+            output.textures_delta.free.clear();
         }
     }
 }
