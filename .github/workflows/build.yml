@@ -73,21 +73,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $exe = 'build/MyExplorer-portable.exe'
-          $objdump = Get-Command objdump.exe -ErrorAction SilentlyContinue
-          if (!$objdump) { throw 'MinGW objdump.exe was not found; PE icon resources cannot be verified.' }
-          $sections = & $objdump.Source -h $exe 2>&1 | Out-String
-          if ($LASTEXITCODE -ne 0) { throw "objdump failed while inspecting $exe" }
-          if ($sections -notmatch '(?m)\.rsrc\s') { throw 'Portable executable has no PE .rsrc section; MyExplorer.ico/manifest were not embedded.' }
-          $resources = & $objdump.Source -x $exe 2>&1 | Out-String
-          if ($LASTEXITCODE -ne 0) { throw "objdump failed while reading PE resources from $exe" }
-          # RT_GROUP_ICON has resource type 14; RT_ICON is type 3. Require
-          # both so a manifest-only .rsrc section cannot pass as an app icon.
-          if ($resources -notmatch '(?i)ID:\s*0x0*e\b' -or $resources -notmatch '(?i)ID:\s*0x0*3\b') {
-            throw 'MyExplorer PE resource table does not contain both RT_GROUP_ICON (14) and RT_ICON (3).'
-          }
-          $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path -LiteralPath $exe).Path)
-          if ($info.ProductName -ne 'MyExplorer' -or $info.FileDescription -ne 'MyExplorer') { throw 'Portable executable version metadata is not branded MyExplorer.' }
+          ./scripts/verify-pe-resources.ps1 -Executable 'build/MyExplorer-portable.exe'
 
       - name: Stage portable executable in the release directory
         shell: pwsh
