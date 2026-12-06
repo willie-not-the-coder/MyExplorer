@@ -24,7 +24,6 @@ jpeg-decoder = "0.3"
 libc = "0.2"
 memchr = "2.7"
 notify = "8.2"
-open = "5.3"
 parking_lot = "0.12"
 rayon = "1.11"
 raw-window-handle = "0.6.2"
@@ -37,6 +36,9 @@ tar = "0.4"
 trash = "5.2"
 ureq = { version = "3.1", features = ["json"] }
 zip = { version = "9.9", features = ["aes-crypto", "deflate", "zstd"] }
+
+[target.'cfg(unix)'.dependencies]
+open = "5.3"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [

@@ -241,7 +241,7 @@ fn import_legacy_settings(target: &mut Connection, target_path: &Path) {
 /// Background migration for pins and recent files. No thumbnail, directory,
 /// or search-index cache rows are ever copied from the old product DB.
 fn import_legacy_lists(target_path: &Path) {
-    let mut target = match Connection::open(target_path) {
+    let target = match Connection::open(target_path) {
         Ok(conn) => conn,
         Err(error) => {
             crate::startup::log(format!("legacy list import could not open target DB: {error}"));
@@ -734,7 +734,7 @@ mod legacy_import_tests {
         import_legacy_settings(&mut target, &target_path);
         drop(target);
         import_legacy_lists(&target_path);
-        let mut target = Connection::open(&target_path).unwrap();
+        let target = Connection::open(&target_path).unwrap();
         let settings: Option<String> = target.query_row(
             "SELECT value FROM settings WHERE key='settings.v1'", [], |row| row.get(0)
         ).optional().unwrap();
@@ -765,7 +765,7 @@ mod legacy_import_tests {
         import_legacy_settings(&mut target, &target_path);
         drop(target);
         import_legacy_lists(&target_path);
-        let mut target = Connection::open(&target_path).unwrap();
+        let target = Connection::open(&target_path).unwrap();
         let value: String = target.query_row("SELECT value FROM settings WHERE key='settings.v1'", [], |row| row.get(0)).unwrap();
         assert_eq!(value, "current");
         drop(target);
