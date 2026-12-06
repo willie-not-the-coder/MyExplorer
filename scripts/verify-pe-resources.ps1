@@ -1,9 +1,9 @@
-$ErrorActionPreference = 'Stop'
-
 param(
     [Parameter(Mandatory = $true)]
     [string]$Executable
 )
+
+$ErrorActionPreference = 'Stop'
 
 function Read-U16([byte[]]$Bytes, [int]$Offset) {
     [BitConverter]::ToUInt16($Bytes, $Offset)
