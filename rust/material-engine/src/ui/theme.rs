@@ -131,7 +131,11 @@ fn lch_to_rgb(l: f32, c: f32, h: f32) -> Option<[f32; 3]> {
     let bl = 0.055_643_4 * x - 0.204_025_9 * y + 1.057_225_2 * z;
     let eps = 0.0005;
     if [r, g, bl].iter().all(|v| (-eps..=1.0 + eps).contains(v)) {
-        Some([linear_to_srgb(r.clamp(0.0, 1.0)), linear_to_srgb(g.clamp(0.0, 1.0)), linear_to_srgb(bl.clamp(0.0, 1.0))])
+        Some([
+            linear_to_srgb(r.clamp(0.0, 1.0)),
+            linear_to_srgb(g.clamp(0.0, 1.0)),
+            linear_to_srgb(bl.clamp(0.0, 1.0)),
+        ])
     } else {
         None
     }
@@ -264,7 +268,7 @@ fn corner_radius_for_windows(
         }
         // Rounded is an explicit cross-version override. Keep a visibly soft
         // radius for small controls, rows and inputs as well as large surfaces.
-        crate::settings::CornerStyle::Rounded => requested.saturating_add(8).max(12).min(24),
+        crate::settings::CornerStyle::Rounded => requested.saturating_add(4).max(6).min(12),
         crate::settings::CornerStyle::Square => 0,
     }
 }
@@ -277,9 +281,9 @@ pub fn corner_radius(style: crate::settings::CornerStyle, requested: u8) -> u8 {
 mod corner_radius_tests {
     #[test]
     fn explicit_rounded_mode_boosts_small_control_radii() {
-        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Rounded, 4, false), 12);
-        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Rounded, 6, true), 14);
-        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Rounded, 16, false), 24);
+        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Rounded, 4, false), 8);
+        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Rounded, 6, true), 10);
+        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Rounded, 16, false), 12);
     }
 
     #[test]
@@ -413,3 +417,6 @@ pub fn seed_color(accent: crate::settings::Accent) -> [u8; 3] {
         crate::settings::Accent::System => crate::platform::accent_color().unwrap_or([0x0B, 0x57, 0xD0]),
     }
 }
+```[cite: 2]
+
+If you also want `CornerStyle::Default` on Windows 11+ (`requested.clamp(8, 12)`) or the `requested` arguments in `apply` (`20` and `14`) halved, let me know and I can adjust those as well[cite: 2].
