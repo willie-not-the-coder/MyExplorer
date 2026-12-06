@@ -418,5 +418,3 @@ pub fn seed_color(accent: crate::settings::Accent) -> [u8; 3] {
     }
 }
 ```[cite: 2]
-
-If you also want `CornerStyle::Default` on Windows 11+ (`requested.clamp(8, 12)`) or the `requested` arguments in `apply` (`20` and `14`) halved, let me know and I can adjust those as well[cite: 2].
