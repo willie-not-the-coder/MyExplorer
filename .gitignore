@@ -1,0 +1,17 @@
+/build/
+/dist/
+/.sentry-native/
+**/target/
+*.exe
+*.res
+*.o
+*.obj
+*.pdb
+*.log
+*.db
+*.db-shm
+*.db-wal
+.vs/
+.vscode/
+Thumbs.db
+desktop.ini

@@ -1,0 +1,104 @@
+name: MyExplorer Windows build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "LICENSE"]
+  pull_request:
+    paths-ignore: ["**.md", "LICENSE"]
+  workflow_dispatch:
+
+concurrency:
+  group: myexplorer-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable and GNU target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Install MSYS2 MinGW toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-gcc
+          path-type: inherit
+
+      - name: Resolve and test locked Rust dependencies
+        shell: pwsh
+        run: |
+          cargo generate-lockfile --manifest-path rust/material-engine/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "Cargo lockfile generation failed: $LASTEXITCODE" }
+          cargo test --locked --manifest-path rust/material-engine/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "Rust tests failed: $LASTEXITCODE" }
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
+
+      - name: Compute build version
+        shell: pwsh
+        run: |
+          $version = (Get-Date).ToUniversalTime().ToString('yyyy.MM.dd-HH.mm')
+          "MYEXPLORER_BUILD_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build MyExplorer portable executable
+        shell: msys2 {0}
+        run: |
+          set -e
+          export MSYS2_ARG_CONV_EXCL='*'
+          cmd.exe /d /c 'scripts\build\build-explorer.bat'
+
+      - name: Verify portable executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'build/MyExplorer-portable.exe'
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'MyExplorer-portable.exe was not produced.' }
+          if ((Get-Item -LiteralPath $exe).Length -lt 500000) { throw 'Portable output is unexpectedly small.' }
+          $version = (Get-Content -Raw build/build-version.txt).Trim()
+          if ([string]::IsNullOrWhiteSpace($version)) { throw 'Build version stamp is empty.' }
+
+      - name: Build MyExplorer installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if ($iscc) { $compiler = $iscc.Source }
+          else { $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }
+          if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'Inno Setup compiler was not found.' }
+          $version = (Get-Content -Raw build/build-version.txt).Trim()
+          & $compiler "/DAppVersion=$version" 'installer/MyExplorer.iss'
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compiler failed: $LASTEXITCODE" }
+          if (!(Test-Path -LiteralPath 'dist/MyExplorer-installer.exe' -PathType Leaf)) { throw 'MyExplorer-installer.exe was not produced.' }
+
+      - name: Verify release contains only the two requested executables
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = @('dist/MyExplorer-installer.exe', 'dist/MyExplorer-portable.exe')
+          foreach ($path in $expected) {
+            if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing release output: $path" }
+            if ((Get-Item -LiteralPath $path).Length -lt 500000) { throw "Release output is unexpectedly small: $path" }
+          }
+          $actual = @(Get-ChildItem -LiteralPath 'dist' -File | ForEach-Object { $_.Name } | Sort-Object)
+          $wanted = @('MyExplorer-installer.exe', 'MyExplorer-portable.exe') | Sort-Object
+          if (Compare-Object -ReferenceObject $wanted -DifferenceObject $actual) { throw "Unexpected files in dist: $($actual -join ', ')" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MyExplorer-windows-x64
+          path: |
+            dist/MyExplorer-portable.exe
+            dist/MyExplorer-installer.exe

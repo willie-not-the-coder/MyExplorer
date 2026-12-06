@@ -1,0 +1,44 @@
+# MyExplorer
+
+MyExplorer is a Rust/egui Windows file manager with Material Symbols, persistent Explorer-style tabs, optional two-pane navigation, archive operations, search, preview, and configurable appearance. The active application and its Settings implementation are in `rust/material-engine/`. The previous C++ implementation remains in the repository as a legacy reference and is not part of the current Windows build.
+
+## Build on Windows
+
+Requirements: stable Rust, the `x86_64-pc-windows-gnu` target, MSYS2 MinGW-w64 GCC, Windows PowerShell, and Inno Setup 6.
+
+```powershell
+rustup target add x86_64-pc-windows-gnu
+scripts\build\build-explorer.bat
+```
+
+The batch script creates `rust/material-engine/Cargo.lock` when missing, then builds with `--locked`. Its portable output is `build\MyExplorer-portable.exe`. Build the installer with:
+
+```powershell
+$version = (Get-Content build\build-version.txt -Raw).Trim()
+ISCC.exe "/DAppVersion=$version" installer\MyExplorer.iss
+```
+
+The installer output is `dist\MyExplorer-installer.exe`. GitHub Actions builds and uploads exactly two application outputs: `MyExplorer-portable.exe` and `MyExplorer-installer.exe`.
+
+## Settings and persistence
+
+The Settings dialog is implemented in `rust/material-engine/src/ui/options.rs`. Appearance is organized into Themes, Appearance, and Fonts sub-pages. The theme choices are Default, Light, and Dark. The Fonts page allows System (Segoe UI), Segoe UI Variable, Arial, Tahoma, or Consolas, with a live multi-size preview and text-rendering controls. Default follows the Windows theme. Corner style Default follows the operating system's native convention (rounded on Windows 11+, square on Windows 10); Rounded and Square force the corresponding treatment.
+
+Preferences are serialized in the SQLite settings table. Navigation width, side-pane width, split-pane tab assignments and split ratio are saved when resized or changed; pending settings are flushed on shutdown.
+
+## Imported components
+
+The imported split-view WPF source and blur-engine files are preserved under `third_party/` for traceability. Split view is ported natively to MyExplorer's Rust tab model in `src/ui/splitview.rs`. The blur engine's Solid/Glass/Acrylic mode behavior is applied to MyExplorer's own window through the Windows composition API. The Explorer-targeted COM registration scripts are reference material only: they are not executed by the application or installer and are not used to inject into or alter the stock Windows shell.
+
+The Send to context-menu submenu provides Bluetooth transfer, ZIP compression, and Desktop shortcut creation. Bluetooth delegates to the Windows File Transfer experience; the Windows wizard may still require the user to select a receiver.
+
+## Default file manager and restoration
+
+The optional default-file-manager switch backs up the prior registry values and their types before changing folder, drive, Folder, and This PC handlers. Turning the switch off restores those saved values. Machine-wide registration uses UAC; per-user registration does not. Windows shell-owned surfaces such as Start and the taskbar continue to be managed by Windows.
+
+## Release outputs
+
+- `MyExplorer-portable.exe`
+- `MyExplorer-installer.exe`
+
+No generated executable binaries are checked into the source archive. Windows compilation and runtime validation must be performed by the Windows GitHub Actions runner.

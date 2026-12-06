@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""Static integrity checks for the MyExplorer Rust Windows release source."""
+from __future__ import annotations
+
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+try:
+    import yaml
+except ImportError:  # YAML syntax check is optional when PyYAML is unavailable.
+    yaml = None
+
+ROOT = Path(__file__).resolve().parents[1]
+errors: list[str] = []
+checks = 0
+
+
+def require(condition: bool, message: str) -> None:
+    global checks
+    checks += 1
+    if not condition:
+        errors.append(message)
+
+
+def read(path: str) -> str:
+    p = ROOT / path
+    if not p.is_file():
+        errors.append(f"Missing required file: {path}")
+        return ""
+    return p.read_text(encoding="utf-8", errors="replace")
+
+
+required_files = [
+    "README.md",
+    "BUILD-STATUS.md",
+    "rust/material-engine/Cargo.toml",
+    "rust/material-engine/src/main.rs",
+    "rust/material-engine/src/app.rs",
+    "rust/material-engine/src/settings.rs",
+    "rust/material-engine/src/platform/mod.rs",
+    "rust/material-engine/src/platform/windows.rs",
+    "rust/material-engine/src/platform/unix.rs",
+    "rust/material-engine/src/ui/options.rs",
+    "rust/material-engine/src/ui/icons.rs",
+    "rust/material-engine/src/ui/fonts.rs",
+    "rust/material-engine/src/ui/menus.rs",
+    "rust/material-engine/src/ui/splitview.rs",
+    "rust/material-engine/src/ui/theme.rs",
+    "rust/material-engine/src/ui/widgets.rs",
+    "rust/material-engine/src/ui/toolbar.rs",
+    "rust/material-engine/src/ui/findbar.rs",
+    "rust/material-engine/src/db.rs",
+    "scripts/build/build-explorer.bat",
+    "scripts/build/stamp-build.ps1",
+    "scripts/verify-source.py",
+    "installer/MyExplorer.iss",
+    ".github/workflows/build.yml",
+    "third_party/blur-engine-reference/ExplorerBlurMica.dll",
+    "third_party/blur-engine-reference/README.md",
+    "third_party/split-view-reference/src/ViewModels/PaneViewModel.cs",
+    "third_party/split-view-reference/src/Views/PaneView.xaml",
+]
+for name in required_files:
+    require((ROOT / name).is_file(), f"Missing required file: {name}")
+
+cargo_text = read("rust/material-engine/Cargo.toml")
+app = read("rust/material-engine/src/app.rs")
+settings = read("rust/material-engine/src/settings.rs")
+windows = read("rust/material-engine/src/platform/windows.rs")
+unix = read("rust/material-engine/src/platform/unix.rs")
+options = read("rust/material-engine/src/ui/options.rs")
+icons = read("rust/material-engine/src/ui/icons.rs")
+fonts = read("rust/material-engine/src/ui/fonts.rs")
+menus = read("rust/material-engine/src/ui/menus.rs")
+splitview = read("rust/material-engine/src/ui/splitview.rs")
+theme = read("rust/material-engine/src/ui/theme.rs")
+widgets = read("rust/material-engine/src/ui/widgets.rs")
+ui = read("rust/material-engine/src/ui/mod.rs")
+toolbar = read("rust/material-engine/src/ui/toolbar.rs")
+findbar = read("rust/material-engine/src/ui/findbar.rs")
+db = read("rust/material-engine/src/db.rs")
+build = read("scripts/build/build-explorer.bat")
+workflow_text = read(".github/workflows/build.yml")
+installer = read("installer/MyExplorer.iss")
+readme = read("README.md")
+
+# Cargo metadata and the actual Rust GUI application target.
+try:
+    cargo = tomllib.loads(cargo_text)
+except tomllib.TOMLDecodeError as exc:
+    cargo = {}
+    errors.append(f"Cargo.toml is invalid TOML: {exc}")
+checks += 1
+require(cargo.get("package", {}).get("name") == "myexplorer", "Cargo package name is not myexplorer")
+require(cargo.get("bin", [{}])[0].get("name") == "MyExplorer-portable", "Rust binary target must be MyExplorer-portable")
+require(cargo.get("bin", [{}])[0].get("path") == "src/main.rs", "Rust binary does not point at the active GUI entry point")
+deps = cargo.get("dependencies", {})
+require("eframe" in deps and "egui" in deps, "egui/eframe GUI dependencies are missing")
+require("egui_material_icons" in deps, "Material Symbols icon package is not declared")
+require("outline" in deps.get("egui_material_icons", {}).get("features", []), "Outlined Material Symbols feature is not enabled")
+win_deps = cargo.get("target", {}).get("cfg(windows)", {}).get("dependencies", {})
+win_features = win_deps.get("windows", {}).get("features", [])
+require("Win32_System_Registry" in win_features and "Win32_System_LibraryLoader" in win_features,
+        "Windows registry/dynamic composition API features are missing")
+
+# Rust source is authoritative; the old C++ implementation is not in build steps.
+require("cargo build --locked" in build and "--bin MyExplorer-portable" in build,
+        "Windows build script does not build the Rust portable executable with a lockfile")
+require("cargo generate-lockfile" in build, "Build script does not create a Cargo.lock for fresh source archives")
+require("--manifest-path rust\\material-engine\\Cargo.toml" in build,
+        "Batch build script is not pointing at the imported Rust application")
+require("apps\\MyExplorer\\main.cpp" not in build and "g++" not in build and "windres" not in build,
+        "Legacy C++ build stages are still active in the release script")
+
+# Settings hierarchy and actual user-facing selection controls.
+require("Themes" in options and "Fonts" in options and "Appearance" in options,
+        "Appearance sub-tabs (Themes / Appearance / Fonts) are missing")
+require("ThemePref::Default" in options and "ThemePref::Light" in options and "ThemePref::Dark" in options,
+        "Default / Light / Dark explicit theme choices are missing")
+require("CornerStyle::Default" in options and "CornerStyle::Rounded" in options and "CornerStyle::Square" in options,
+        "Default / Rounded / Square corner selectors are missing")
+require("MaterialMode::Solid" in options and "MaterialMode::Glass" in options and "MaterialMode::Acrylic" in options,
+        "Solid / Glass / Acrylic transparency choices are missing")
+require("text_rendering(app, ui)" in options and "MyExplorer — Documents and Downloads" in options,
+        "Fonts page does not expose rendering settings and a visible sample")
+require("FontFamilyChoice::ALL" in options and "font_family" in settings and "font_family" in app,
+        "Selectable font family settings are not wired through persistence and font reload")
+require("s.font_family != old.font_family" in app,
+        "Changing the selected font family does not trigger the font reload path")
+require("ui_font_candidates(family)" in read("rust/material-engine/src/ui/fonts.rs") and "semibold_font_candidates(family)" in read("rust/material-engine/src/ui/fonts.rs"),
+        "Selected font family is not used by the regular and semibold font loaders")
+require("pub fn ui_font_candidates(choice:" in windows and "pub fn ui_font_candidates(choice:" in unix and "pub fn semibold_font_candidates(choice:" in unix,
+        "Platform-specific font candidate functions do not accept the selected family")
+require("pub appearance_tab: u8" in app and "appearance_tab: 0" in app,
+        "Appearance sub-tab state is not initialized")
+
+# Scrollbar: solid track, adequate pointer target, scroll wheel and thumb enabled.
+require("ScrollStyle::solid()" in options, "Settings scrollbar is not using a solid allocated track")
+require(re.search(r"bar_width\s*=\s*14\.0", options) is not None,
+        "Settings scrollbar track is not wide enough to hit reliably")
+require(re.search(r"handle_min_length\s*=\s*38\.0", options) is not None,
+        "Settings scrollbar minimum thumb size is missing")
+require("ScrollBarVisibility::AlwaysVisible" in options and "scroll_bar: true" in options and "mouse_wheel: true" in options,
+        "Settings scrollbar thumb or mouse-wheel input is disabled")
+
+# Adaptive theme and operating-system corner policy.
+require("#[serde(alias = \"System\")]" in settings and "pub enum ThemePref" in settings,
+        "Old saved System theme values are not migrated to Default")
+require("theme: ThemePref::Default" in settings, "New profiles do not default to the Default theme")
+require("pub fn is_windows_11_or_later()" in windows and "build >= 22_000" in windows,
+        "Windows version-aware automatic corner policy is missing")
+require("pub fn is_windows_11_or_later() -> bool { false }" in unix,
+        "Non-Windows corner detection fallback is missing")
+require("CornerStyle::Default =>" in theme and "crate::platform::is_windows_11_or_later()" in theme,
+        "Default corner style is not OS-aware")
+require("corner_style: CornerStyle::Default" in settings,
+        "Fresh settings profiles do not default to OS-aware corners")
+require("widgets::ui_radius" in toolbar and "widgets::ui_radius" in findbar and "theme::corner_radius" in widgets,
+        "Path/search controls and icon widgets are not routed through the shared corner policy")
+
+# Material Symbols selected from the imported Rust UI; not white-on-white glyph art.
+require("egui_material_icons::initialize(ctx)" in fonts, "Material Symbols font is not initialized")
+require("pub use egui_material_icons::icons::*" in icons and "for_entry" in icons and "known_icon" in icons,
+        "Explorer-specific Material Symbols icon mapping is missing")
+require("p.on_surface" in icons and "p.folder" in icons, "Icons are not tinted from the adaptive palette")
+
+# Send-to submenu and split-view implementation are wired to app commands.
+for label in ("Send to", "Bluetooth", "Compress into ZIP", "Desktop (create shortcut)"):
+    require(label in menus, f"Context menu Send to option missing: {label}")
+require("Cmd::SendBluetooth(paths.clone())" in menus and "Cmd::CreateDesktopShortcuts(paths.clone())" in menus,
+        "Context-menu Send to items are not wired to executable actions")
+require("ZipDeflate" in menus or "Compress" in menus, "ZIP compression action is not implemented")
+require("SplitMode::Vertical" in splitview and "SplitMode::Horizontal" in splitview,
+        "Two-pane side-by-side/top-bottom modes are missing")
+require("show_pane(app, ui, a, left)" in splitview and "show_pane(app, ui, b, right)" in splitview,
+        "Split view does not render two independent tab panes")
+require("split_ratio" in splitview and "app.save_settings()" in splitview,
+        "Split sash ratio is not persisted")
+
+# Imported blur settings are applied to MyExplorer only and are resolved dynamically.
+require("MaterialMode::Glass" in windows and "MaterialMode::Acrylic" in windows,
+        "Glass/Acrylic composition modes are not connected to the Windows layer")
+require("SetWindowCompositionAttribute" in windows and "GetProcAddress" in windows,
+        "Composition API is not dynamically resolved")
+require("not register or inject" in windows and "COM DLL into the stock Windows shell" in windows,
+        "Safety boundary around imported Explorer COM engine is missing")
+require("Explorer-targeted COM registration scripts are reference material only" in readme,
+        "README does not explain why the Explorer-targeted COM DLL is not installed")
+require("ExplorerBlurMica.dll" not in installer and "register.cmd" not in installer,
+        "Installer attempts to install/register the Explorer COM DLL")
+
+# Default Explorer switch: exact registry value/type backup and restoration, not blanket key deletion.
+require("set_with_backup" in windows and "reg_get_typed" in windows and "reg_set_typed" in windows,
+        "Default handler does not preserve prior registry values and value types")
+require("restore_windows_explorer_in" in windows and "Keep Folder and This-PC command keys intact" in windows,
+        "Default handler restore path is missing its non-destructive restoration guard")
+require("DefaultFileManager { set, machine }" in app and "Default file manager" in options,
+        "Default Explorer on/off UI switch is not wired to the registry action")
+require("--restore-default" in read("rust/material-engine/src/main.rs") and "restore_windows_explorer_in" in read("rust/material-engine/src/main.rs"),
+        "Installer uninstall restoration command is missing")
+
+# Persistence for sidebar, sidepane, split view and preferences.
+require("pub fn save_settings(&mut self)" in app and "self.s.save()" in app,
+        "Settings save path is missing")
+require("nav_width" in ui and "pane_width" in ui and "app.save_settings()" in ui,
+        "Sidebar/side-pane resizing is not saved on release")
+require("split_ratio" in settings and "split_left_tab" in settings and "split_right_tab" in settings,
+        "Split layout state is not represented in persisted settings")
+require("serde_json" in db and "CREATE TABLE IF NOT EXISTS settings" in db,
+        "Persistent settings storage table/serialization is missing")
+
+# Exactly two user-facing release executables.
+require("MyExplorer-portable.exe" in installer and "OutputBaseFilename=MyExplorer-installer" in installer,
+        "Installer does not build/install the requested portable and installer names")
+require("MyExplorer-portable.exe" in workflow_text and "MyExplorer-installer.exe" in workflow_text,
+        "GitHub workflow does not verify both requested executable outputs")
+require("MyExplorer-release-windows-x64.zip" not in workflow_text,
+        "Release workflow still generates an extra executable bundle not requested")
+require("dist/MyExplorer-portable.exe" in workflow_text and "dist/MyExplorer-installer.exe" in workflow_text,
+        "Workflow artifact does not upload the two final executables")
+require("cargo test --locked" in workflow_text and "cargo generate-lockfile" in workflow_text,
+        "Windows CI does not lock dependencies before compiling/tests")
+require("win32-gnu" in build or "x86_64-pc-windows-gnu" in build,
+        "Build script does not target Windows x64 GNU")
+
+# No placeholder EXEs are allowed in a source archive.
+for directory in (ROOT / "build", ROOT / "dist", ROOT / "rust/material-engine/target"):
+    if directory.exists():
+        for exe in directory.rglob("*.exe"):
+            require(False, f"Generated executable must not be included in source release: {exe.relative_to(ROOT)}")
+
+# Parse YAML syntax; GitHub Actions uses a YAML 1.2-like interpretation of `on`.
+if yaml is not None:
+    try:
+        parsed = yaml.safe_load(workflow_text)
+        require(isinstance(parsed, dict) and "jobs" in parsed, "Workflow YAML does not contain a jobs mapping")
+        require("build" in parsed.get("jobs", {}), "Workflow does not define the Windows build job")
+    except yaml.YAMLError as exc:
+        errors.append(f"GitHub Actions workflow YAML is invalid: {exc}")
+else:
+    require(workflow_text.lstrip().startswith("name:"), "Workflow file does not begin with a valid YAML name key")
+
+if errors:
+    print("MyExplorer Rust source verification: FAILED")
+    for error in errors:
+        print(f" - {error}")
+    sys.exit(1)
+
+print("MyExplorer Rust source verification: PASSED")
+print(f"Completed {checks} static integrity checks.")
+print("The active application target is Rust/egui; Windows binaries require the Windows GitHub Actions runner.")
