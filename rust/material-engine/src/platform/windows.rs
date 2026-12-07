@@ -1129,7 +1129,7 @@ pub fn should_start_native_drag() -> bool {
 pub fn start_native_drag(paths: &[PathBuf]) -> bool {
     use std::sync::atomic::AtomicU32;
     use windows::core::{GUID, HRESULT, IUnknown_Vtbl, Interface, BOOL};
-    use windows::Win32::Foundation::DRAGDROP_S_CANCEL;
+    use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP};
     use windows::Win32::System::Com::IDataObject;
     use windows::Win32::System::Ole::{
         IDropSource, IDropSource_Vtbl, OleInitialize, OleUninitialize, DROPEFFECT,

@@ -436,8 +436,10 @@ fn native_drag_out(app: &mut app::App, ctx: &egui::Context) {
     if !platform::has_native_drag() {
         return;
     }
-    let payload = app.drag_out_pending.clone()
-        .or_else(|| egui::DragAndDrop::payload::<app::DragPayload>(ctx));
+    let payload = app.drag_out_pending.clone().or_else(|| {
+        egui::DragAndDrop::payload::<app::DragPayload>(ctx)
+            .map(|payload| payload.as_ref().clone())
+    });
     let Some(payload) = payload else { return };
     ctx.request_repaint_after(Duration::from_millis(16));
     if payload.paths.is_empty() {

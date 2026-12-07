@@ -33,3 +33,8 @@ Patch11 updates the active Rust application to fix file-clipboard Ctrl+V routing
 Patch11 source verifier: **197 static integrity checks passed** (`python scripts/verify-source.py`). Cargo manifest parsing, workflow YAML parsing, and source-level regression checks passed. This environment has no Cargo/Rust/Windows GNU toolchain, so Patch11 has not been compiled here. Execute the Windows GitHub Actions workflow and verify external OLE drops, move cleanup, This PC shell activation and DWM rendering on the target Windows version before using a Patch11 binary.
 
 Windows caveats: DWM system backdrop types require Windows 11 build 22621 or later; older systems use the legacy Accent Policy fallback. Default-program routing is per-user and Windows-shell controlled, so This PC and Win+E behavior must be tested on the specific Windows build. `Ctrl+Y` redo is not implemented because this application currently supplies an undo-only history stack.
+
+
+## Patch12 compiler-error repair — 2026-12-07
+
+Patch12 fixes the three diagnostics reported by the Patch11 Windows test build: imports `DRAGDROP_S_DROP` from `Win32::Foundation`, replaces the unavailable egui `Context::screen_rect()` fallback with `Context::content_rect()`, and maps egui's `Arc<DragPayload>` into the owned `DragPayload` type expected by the app's retained drag-out state. `scripts/verify-source.py` contains explicit regression checks for all three errors. A Windows release build remains pending on the GitHub Actions runner; no executable is claimed or included.

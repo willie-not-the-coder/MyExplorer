@@ -518,6 +518,16 @@ require("let text_focus = ctx.egui_wants_keyboard_input();" in app and
         "consume(sc(ctrl, Key::Z))" in app,
         "Ctrl+Z shortcut is not routed when file focus is active")
 
+# Patch12 compiler-error regressions from the Windows CI build.
+dialogs_rs = read("rust/material-engine/src/ui/dialogs.rs")
+require("use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP};" in windows,
+        "IDropSource QueryContinueDrag does not import DRAGDROP_S_DROP from Win32 Foundation")
+require("unwrap_or_else(|| ctx.content_rect())" in dialogs_rs and "ctx.screen_rect()" not in dialogs_rs,
+        "Dialog viewport fallback still calls the removed egui Context::screen_rect API")
+require("egui::DragAndDrop::payload::<app::DragPayload>(ctx)" in main_rs and
+        ".map(|payload| payload.as_ref().clone())" in main_rs,
+        "Native drag-out does not convert egui's Arc<DragPayload> into the owned app payload type")
+
 if errors:
     print("MyExplorer Rust source verification: FAILED")
     for error in errors:

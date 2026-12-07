@@ -49,7 +49,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         return;
     };
     let p = app.pal;
-    let viewport = ctx.input(|i| i.viewport().inner_rect).unwrap_or_else(|| ctx.screen_rect());
+    let viewport = ctx.input(|i| i.viewport().inner_rect).unwrap_or_else(|| ctx.content_rect());
     let dialog_width = (viewport.width() * (2.0 / 3.0)).clamp(460.0, 1100.0).min((viewport.width() - 32.0).max(360.0));
     let dialog_height = (viewport.height() * (2.0 / 3.0)).clamp(360.0, 860.0).min((viewport.height() - 32.0).max(300.0));
     let mut keep = true;
