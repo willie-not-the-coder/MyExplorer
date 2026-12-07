@@ -216,6 +216,9 @@ pub struct App {
     pub started: Instant,
     pub first_frame_done: bool,
     pub drop_hover_target: Option<PathBuf>,
+    /// Stable source payload kept while egui's pointer leaves the viewport;
+    /// the Windows OLE loop takes ownership once the cursor crosses the HWND.
+    pub drag_out_pending: Option<DragPayload>,
     pub palette: Option<crate::ui::palette::PaletteState>,
     /// Settings as they were when the Options dialog opened ("Revert").
     pub options_snapshot: Option<Settings>,
@@ -290,6 +293,7 @@ impl App {
             started: Instant::now(),
             first_frame_done: false,
             drop_hover_target: None,
+            drag_out_pending: None,
             palette: None,
             options_snapshot: None,
             options_tab: crate::settings::OptCat::General,
@@ -512,8 +516,8 @@ impl App {
             }
             MaterialMode::Glass | MaterialMode::Acrylic => {
                 let alpha = match self.s.material {
-                    MaterialMode::Glass => 208,
-                    MaterialMode::Acrylic => 178,
+                    MaterialMode::Glass => 172,
+                    MaterialMode::Acrylic => 144,
                     MaterialMode::Solid => 255,
                 };
                 let tint = |c: egui::Color32| egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha);
@@ -2269,6 +2273,8 @@ impl App {
             self.cmds.push(Cmd::Rename);
         }
         if consume(sc(none, Key::Escape)) {
+            self.drag_out_pending = None;
+            egui::DragAndDrop::clear_payload(ctx);
             self.tab_mut().clear_selection();
         }
         if consume(sc(none, Key::Enter)) {

@@ -450,12 +450,19 @@ require("known_folders_cached()" in known and "initialize_async()" in known,
 
 # Patch08: native cross-window drag, This PC, transparency, menus and shortcuts.
 require("GetCursorPos" in windows and "GetWindowRect" in windows and
-        "KeyboardAndMouse::GetAsyncKeyState" in windows and "should_start_native_drag" in main_rs,
-        "External OLE drag hand-off does not use global cursor/button state outside MyExplorer")
-require("SHCreateDataObject" in windows and "SHDoDragDrop" in windows and "KeyboardAndMouse::ReleaseCapture()" in windows,
-        "Native shell drag does not release mouse capture and invoke an OLE file data object")
-require("pub fn should_start_native_drag() -> bool {\n    false" in unix,
-        "Non-Windows native drag hand-off fallback is missing")
+        "KeyboardAndMouse::GetAsyncKeyState" in windows and "should_start_native_drag" in main_rs and
+        "pub drag_out_pending: Option<DragPayload>" in app and "app.drag_out_pending.clone()" in main_rs,
+        "External drag-out does not retain its source payload across the egui viewport boundary")
+require("SHCreateDataObject" in windows and "SHDoDragDrop(owner, &d, Some(&drop_source), allowed_effects)" in windows and
+        "OleInitialize(None)" in windows and "KeyboardAndMouse::ReleaseCapture()" in windows,
+        "Native shell drag does not initialize OLE STA, release mouse capture, and invoke the Shell drag helper")
+require("effect.0 & DROPEFFECT_MOVE.0" in windows and "std::fs::remove_dir_all(path)" in windows and
+        "std::fs::remove_file(path)" in windows and "app.mark_active_directory_dirty()" in main_rs,
+        "An unoptimized OLE move does not remove its source item and refresh the active folder")
+require("IDC_HAND" in windows and "IDC_NO" in windows and "shell_drop_source_give_feedback" in windows,
+        "Native drag source does not show Windows hand/no-drop cursor feedback")
+require("pub fn primary_button_down() -> bool {\n    false" in unix and "pub fn should_start_native_drag() -> bool {\n    false" in unix,
+        "Non-Windows native drag/button-state fallbacks are missing")
 require("native_menu_pending.take()" in main_rs and
         main_rs.index("ui::root(app, ui);") < main_rs.index("if let Some(paths) = native_menu_pending"),
         "Windows More options menu is not deferred until after the custom UI popup is closed")
@@ -479,14 +486,37 @@ require("0x8007_04C7" in windows and "0x8000_4004" in windows and
         "then_some(HWND(raw as *mut core::ffi::c_void))" in windows,
         "Open With cancellation is not treated as a normal dismissal or lacks an owner HWND")
 require("consume(sc(ctrl, Key::C))" in app and "consume(sc(ctrl, Key::X))" in app and
-        "consume(sc(ctrl, Key::V))" in app and "memory.surrender_focus(focused)" in content,
-        "Ctrl+C/X/V are not routed from the file view after a row is selected")
+        "consume(sc(ctrl, Key::V))" in app and "consume(sc(ctrl, Key::Z))" in app and
+        "consume(sc(ctrl, Key::T))" in app and "consume(sc(ctrl, Key::N))" in app and
+        "consume(sc(ctrl, Key::F))" in app and "consume(sc(alt, Key::ArrowLeft))" in app and
+        "memory.surrender_focus(focused)" in content,
+        "Core file, undo, tab, window, search and navigation shortcuts are not routed from the file view")
+require("raw.events.push(ev)" in main_rs and "CF_HDROP" in main_rs and
+        "Some(text) if !text.is_empty()" in main_rs,
+        "Ctrl+V raw input hook drops the native file clipboard event when no Unicode text is available")
+ui_frame = main_rs[main_rs.index("ui::root(app, ui);"):main_rs.index("ui::dialogs::show(app, &ctx);")]
+require(ui_frame.index("ui::root(app, ui);") < ui_frame.index("app.handle_keys(&ctx);") < ui_frame.index("app.run_cmds(&ctx);"),
+        "Shortcut dispatch still runs before current-frame focus changes are processed")
 require("THIS_PC_DESKTOP_CLSID" in windows and "THIS_PC_WIN_E_CLSID" in windows and
         'Some("DelegateExecute")' in windows and "apply_this_pc_keys(hkcu, &launch_this_pc, false)?" in windows,
         "This PC / Win+E per-user namespace handlers are not backed up and overridden")
 require("pub const COMMAND_HEIGHT: f32 = ADDRESS_HEIGHT;" in toolbar and
-        "shrink2(vec2(12.0, 4.0))" in toolbar,
-        "Command-bar vertical spacing is not balanced against the address bar height")
+        "shrink2(vec2(10.0, 4.0))" in toolbar and "let h = 36.0;" in toolbar,
+        "Command-bar vertical spacing and button height are not aligned with the address bar")
+require('t("Analyze disk")' in toolbar and 't("Analyze disk")' not in read("rust/material-engine/src/ui/pages.rs") and
+        't("Analyze drive")' not in read("rust/material-engine/src/ui/pages.rs") and
+        '"analyze-disk-card"' not in read("rust/material-engine/src/ui/pages.rs"),
+        "Analyze Disk is not limited to the This PC command bar")
+require("dialog_width = (viewport.width() * (2.0 / 3.0))" in read("rust/material-engine/src/ui/dialogs.rs") and
+        "dialog_height = (viewport.height() * (2.0 / 3.0))" in read("rust/material-engine/src/ui/dialogs.rs") and
+        "ui.available_height()" in read("rust/material-engine/src/ui/options.rs"),
+        "Disk Analyzer and Settings do not size responsively to approximately two thirds of the current window")
+require("backdrop_result.is_ok()" in windows and "DWMWA_SYSTEMBACKDROP_TYPE" in windows and
+        "MaterialMode::Glass => 172" in app and "MaterialMode::Acrylic => 144" in app,
+        "Full-window DWM backdrop is still layered with opaque accent surfaces instead of translucent app panels")
+require("let text_focus = ctx.egui_wants_keyboard_input();" in app and
+        "consume(sc(ctrl, Key::Z))" in app,
+        "Ctrl+Z shortcut is not routed when file focus is active")
 
 if errors:
     print("MyExplorer Rust source verification: FAILED")

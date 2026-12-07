@@ -49,6 +49,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         return;
     };
     let p = app.pal;
+    let viewport = ctx.input(|i| i.viewport().inner_rect).unwrap_or_else(|| ctx.screen_rect());
+    let dialog_width = (viewport.width() * (2.0 / 3.0)).clamp(460.0, 1100.0).min((viewport.width() - 32.0).max(360.0));
+    let dialog_height = (viewport.height() * (2.0 / 3.0)).clamp(360.0, 860.0).min((viewport.height() - 32.0).max(300.0));
     let mut keep = true;
     let mut next: Option<Dialog> = None;
     let resp = Modal::new(Id::new("modal-dialog"))
@@ -125,7 +128,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 });
             }
             Dialog::DiskAnalyzer(state) => {
-                ui.set_width(620.0);
+                ui.set_width(dialog_width);
+                ui.set_min_height(dialog_height);
+                ui.set_max_height(dialog_height);
                 disk_analyzer(ui, state, &p);
                 buttons_right(ui, |ui| {
                     if state.result.is_none() && state.error.is_none() {
@@ -138,6 +143,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 });
             }
             Dialog::Options => {
+                ui.set_width(dialog_width);
+                ui.set_min_height(dialog_height);
+                ui.set_max_height(dialog_height);
                 keep = crate::ui::options::show(app, ui);
             }
             Dialog::EditFavorite(idx) => {
@@ -553,7 +561,8 @@ fn disk_analyzer(ui: &mut Ui, state: &crate::app::DiskAnalyzerState, p: &theme::
             .color(p.on_surface_variant),
         );
     }
-    egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+    let list_height = (ui.available_height() - 72.0).clamp(140.0, 720.0);
+    egui::ScrollArea::vertical().max_height(list_height).show(ui, |ui| {
         analyzer_section(ui, t("Largest files"), p);
         if result.largest_files.is_empty() {
             ui.label(egui::RichText::new(t("No files found")).color(p.on_surface_variant));
@@ -1069,6 +1078,7 @@ pub fn toasts(app: &mut App, ctx: &egui::Context) {
 /// Ghost following the pointer while dragging items.
 pub fn drag_ghost(app: &App, ctx: &egui::Context) {
     let Some(payload) = egui::DragAndDrop::payload::<DragPayload>(ctx) else { return };
+    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     let Some(pos) = ctx.pointer_latest_pos() else { return };
     let p = app.pal;
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("drag-ghost")));

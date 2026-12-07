@@ -95,14 +95,17 @@ impl eframe::App for Shell {
         if first_frame { startup::log("first frame: events processed"); }
         thumbs::begin_frame();
         ui::titlebar::resize_handles(&ctx);
-        app.handle_keys(&ctx);
-        app.run_cmds(&ctx);
-        // A native Windows menu is started only after the previous egui
-        // popup has been closed and a fresh frame has been painted.
-        let native_menu_pending = app.native_menu_pending.take();
 
+        // Paint controls before dispatching shortcuts so egui's focus state
+        // reflects clicks in this frame. This prevents a stale TextEdit focus
+        // from swallowing file operations such as Ctrl+V or Ctrl+Z.
         ui::root(app, ui);
         if first_frame { startup::log("first frame: root explorer UI painted"); }
+        app.handle_keys(&ctx);
+        app.run_cmds(&ctx);
+        // Invoke the native menu only after MyExplorer's popup was dismissed
+        // and the current frame has closed it.
+        let native_menu_pending = app.native_menu_pending.take();
         if let Some(paths) = native_menu_pending {
             if let Err(error) = platform::show_native_context_menu(&paths) {
                 app.error(i18n::t("Error"), error);
@@ -118,7 +121,7 @@ impl eframe::App for Shell {
         ui::dialogs::toasts(app, &ctx);
         ui::dialogs::drag_ghost(app, &ctx);
         if first_frame { startup::log("first frame: dialogs and overlays painted"); }
-        native_drag_out(&ctx);
+        native_drag_out(app, &ctx);
         app.run_cmds(&ctx);
 
         // Remember window size / maximized state.
@@ -202,11 +205,14 @@ impl eframe::App for Shell {
                     egui::Key::C => raw.events.push(egui::Event::Copy),
                     egui::Key::X => raw.events.push(egui::Event::Cut),
                     egui::Key::V => {
-                        if let Some(text) = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()) {
-                            let text = text.replace("\r\n", "\n");
-                            if !text.is_empty() {
-                                raw.events.push(egui::Event::Paste(text));
+                        match arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()) {
+                            Some(text) if !text.is_empty() => {
+                                raw.events.push(egui::Event::Paste(text.replace("\r\n", "\n")));
                             }
+                            // A file clipboard often has CF_HDROP but no text
+                            // representation. Preserve the key so Explorer's
+                            // Ctrl+V handler can paste the selected files.
+                            _ => raw.events.push(ev),
                         }
                     }
                     _ => raw.events.push(ev),
@@ -323,6 +329,11 @@ fn set_windows_app_user_model_id() {
 
 fn main() -> eframe::Result {
     startup::install_panic_hook();
+    // OLE drag-and-drop requires an STA on the thread that owns the UI loop.
+    // Keep this guard alive until eframe exits; individual drag sessions take
+    // a balanced nested OleInitialize reference.
+    #[cfg(windows)]
+    let _ole_sta = platform::initialize_ole_sta();
     #[cfg(windows)]
     set_windows_app_user_model_id();
     startup::log(format!("process start; version={}; args_count={}", env!("CARGO_PKG_VERSION"), std::env::args_os().count()));
@@ -421,22 +432,41 @@ static RELEASE_AFTER_DRAG: std::sync::atomic::AtomicBool = std::sync::atomic::At
 /// An internal drag (files) that leaves the window becomes a native drag, so
 /// files can be dropped on other applications (browser upload, mail, other
 /// Explorer windows), like Windows Explorer.
-fn native_drag_out(ctx: &egui::Context) {
+fn native_drag_out(app: &mut app::App, ctx: &egui::Context) {
     if !platform::has_native_drag() {
         return;
     }
-    let Some(payload) = egui::DragAndDrop::payload::<app::DragPayload>(ctx) else { return };
-    // Once the pointer exits an egui viewport, hover_pos/latest_pos may be
-    // cleared or frozen by the platform backend.  Poll Win32's global cursor
-    // and button state instead so the OLE source starts at the actual edge.
+    let payload = app.drag_out_pending.clone()
+        .or_else(|| egui::DragAndDrop::payload::<app::DragPayload>(ctx));
+    let Some(payload) = payload else { return };
     ctx.request_repaint_after(Duration::from_millis(16));
-    if payload.paths.is_empty() || !platform::should_start_native_drag() {
+    if payload.paths.is_empty() {
+        app.drag_out_pending = None;
+        egui::DragAndDrop::clear_payload(ctx);
+        return;
+    }
+    // If the mouse was released or Escape cancelled the in-window drag,
+    // discard the source payload instead of starting an unrelated later drag.
+    if !platform::primary_button_down() {
+        app.drag_out_pending = None;
+        egui::DragAndDrop::clear_payload(ctx);
+        return;
+    }
+    // Win32 global coordinates remain valid after egui sends WM_MOUSELEAVE.
+    if !platform::should_start_native_drag() {
         return;
     }
     let paths = payload.paths.clone();
+    app.drag_out_pending = None;
     egui::DragAndDrop::clear_payload(ctx);
     ctx.stop_dragging();
-    platform::start_native_drag(&paths); // modal until dropped / cancelled
+    let accepted = platform::start_native_drag(&paths);
+    startup::log(format!("native OLE drag finished; accepted={accepted}; items={}", paths.len()));
+    if accepted {
+        // An OLE move may have removed the source files outside this process.
+        // Refresh the current folder so moved items do not remain as stale rows.
+        app.mark_active_directory_dirty();
+    }
     RELEASE_AFTER_DRAG.store(true, std::sync::atomic::Ordering::Relaxed);
     ctx.request_repaint();
 }

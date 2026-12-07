@@ -14,6 +14,7 @@ use egui::{pos2, vec2, Align2, Color32, Id, Rect, Sense, Stroke, StrokeKind, Tex
 use std::path::{Component, PathBuf};
 
 pub const ADDRESS_HEIGHT: f32 = 44.0;
+/// Command toolbar shares the navigation row's height and vertical insets.
 pub const COMMAND_HEIGHT: f32 = ADDRESS_HEIGHT;
 
 pub fn address_row(app: &mut App, ui: &mut Ui) {
@@ -257,6 +258,7 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
             app.cmds.push(Cmd::Navigate(s.loc.clone()));
         }
         if let (Some(payload), Location::Folder(dest)) = (resp.dnd_release_payload::<DragPayload>(), &s.loc) {
+            app.drag_out_pending = None;
             let copy = crate::ui::content::should_copy_on_drop(
                 &payload.paths,
                 dest,
@@ -495,7 +497,7 @@ pub fn command_bar(app: &mut App, ui: &mut Ui) {
     ui.painter().hline(rect.x_range(), rect.max.y - 0.5, Stroke::new(1.0, p.outline_variant.gamma_multiply(0.5)));
     let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(vec2(12.0, 4.0)))
+            .max_rect(rect.shrink2(vec2(10.0, 4.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     let ui = &mut child;
@@ -504,7 +506,7 @@ pub fn command_bar(app: &mut App, ui: &mut Ui) {
     let has_sel = app.tab().sel_count > 0;
     let single = app.tab().sel_count == 1;
     let can_paste = loc.target_dir().is_some() && (app.clip.is_some() || app.clipboard_has_files);
-    let h = 34.0;
+    let h = 36.0;
 
     if matches!(loc, Location::RecycleBin) {
         let empty = app.tab().entries.is_empty();

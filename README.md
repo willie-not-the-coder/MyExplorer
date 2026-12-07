@@ -50,3 +50,7 @@ No generated executable binaries are checked into the source archive. Windows co
 ## Patch09 and Patch10 build fixes
 
 Patch09 restores the two Windows release helper scripts under `scripts/build/` and fixes the Rust function-pointer cast warning in the native shell drag vtable. Patch10 replaces the nested MSYS2/Bash-to-`cmd.exe` invocation with a PowerShell step that validates the helper scripts and Rust/MinGW tools, invokes the absolute batch-file path directly, and propagates its exit code. See `PATCH09-CHANGELOG.md` and `PATCH10-CHANGELOG.md`.
+
+## Patch11 interaction and layout fixes
+
+Patch11 improves current-frame shortcut focus handling and file clipboard paste, adds persistent selection payloads and OLE STA drag-out with Windows cursor feedback and move completion, extends This PC / Win+E namespace verbs, enables DWM full-window Mica/Acrylic backdrops with translucent egui surfaces, sizes Settings and Disk Analyzer dialogs relative to the current window, aligns the command/address rows, and keeps Analyze Disk only in the This PC command bar. See `PATCH11-CHANGELOG.md` for implementation details, Windows limitations and the target-platform test checklist.

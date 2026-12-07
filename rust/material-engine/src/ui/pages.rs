@@ -64,6 +64,7 @@ fn folder_card(app: &mut App, ui: &mut Ui, rect: Rect, path: &PathBuf, subtitle:
         app.cmds.push(Cmd::OpenInNewTab(path.clone()));
     }
     if let Some(payload) = resp.dnd_release_payload::<DragPayload>() {
+        app.drag_out_pending = None;
         let copy = crate::ui::content::should_copy_on_drop(
             &payload.paths,
             path,
@@ -243,43 +244,8 @@ pub fn this_pc(app: &mut App, ui: &mut Ui) {
         if open_d {
             ui.add_space(4.0);
             let drives = app.visible_drives();
-            card_grid(ui, drives.len() + 1, 300.0, 78.0, |ui, i, rect| {
-                if i == 0 {
-                    let target = drives
-                        .iter()
-                        .find(|drive| drive.kind == DriveKind::Fixed)
-                        .or_else(|| drives.first())
-                        .map(|drive| (drive.path.clone(), drive.display_name()));
-                    let resp = ui.interact(rect, Id::new("analyze-disk-card"), Sense::click());
-                    let fill = if resp.hovered() { p.hover() } else { p.surface_low };
-                    ui.painter().rect_filled(rect, widgets::ui_radius(14), fill);
-                    ui.painter().rect_stroke(
-                        rect,
-                        widgets::ui_radius(14),
-                        Stroke::new(1.0, p.outline_variant.gamma_multiply(0.6)),
-                        StrokeKind::Inside,
-                    );
-                    let ic = pos2(rect.min.x + 36.0, rect.center().y);
-                    ui.painter().circle_filled(ic, 24.0, p.primary.gamma_multiply(0.12));
-                    icons::paint(ui.painter(), ic, icons::filled(icons::ICON_STORAGE), 26.0, p.primary);
-                    let x = rect.min.x + 72.0;
-                    let tw = rect.width() - 86.0;
-                    let g = widgets::elided(ui, t("Analyze disk"), theme::semibold(13.5), p.on_surface, tw, 1);
-                    ui.painter().galley(pos2(x, rect.min.y + 24.0), g, p.on_surface);
-                    let subtitle = target.as_ref().map_or_else(
-                        || t("No available drives").to_string(),
-                        |(_, name)| format!("{} · {}", t("Scan"), name),
-                    );
-                    let g = widgets::elided(ui, &subtitle, theme::body(11.5), p.on_surface_variant, tw, 1);
-                    ui.painter().galley(pos2(x, rect.min.y + 49.0), g, p.on_surface_variant);
-                    if resp.clicked() {
-                        if let Some((path, _)) = target {
-                            app.cmds.push(Cmd::AnalyzeFolder(path));
-                        }
-                    }
-                    return;
-                }
-                let d = &drives[i - 1];
+            card_grid(ui, drives.len(), 300.0, 78.0, |ui, i, rect| {
+                let d = &drives[i];
                 let resp = ui.interact(rect, Id::new(("drive", &d.path)), Sense::click());
                 let painter = ui.painter();
                 painter.rect_filled(rect, widgets::ui_radius(14), p.surface_low);
@@ -308,6 +274,7 @@ pub fn this_pc(app: &mut App, ui: &mut Ui) {
                     app.cmds.push(Cmd::Navigate(Location::Folder(d.path.clone())));
                 }
                 if let Some(payload) = resp.dnd_release_payload::<DragPayload>() {
+                    app.drag_out_pending = None;
                     let copy = crate::ui::content::should_copy_on_drop(
                         &payload.paths,
                         &d.path,
@@ -330,9 +297,6 @@ pub fn this_pc(app: &mut App, ui: &mut Ui) {
                     }
                     if widgets::menu_item(ui, Some(icons::ICON_TERMINAL), t("Open in Terminal"), None, true).clicked() {
                         app.cmds.push(Cmd::OpenTerminal(path.clone()));
-                    }
-                    if widgets::menu_item(ui, Some(icons::ICON_STORAGE), t("Analyze drive"), None, true).clicked() {
-                        app.cmds.push(Cmd::AnalyzeFolder(path.clone()));
                     }
                     widgets::menu_separator(ui);
                     if widgets::menu_item(ui, Some(icons::ICON_INFO), t("Properties"), None, true).clicked() {

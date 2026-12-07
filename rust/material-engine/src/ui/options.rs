@@ -102,7 +102,6 @@ fn segmented<T: PartialEq + Copy>(ui: &mut Ui, label: &str, value: &mut T, choic
 pub fn show(app: &mut App, ui: &mut Ui) -> bool {
     let p = app.pal;
     let mut close = false;
-    ui.set_width(780.0);
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(icons::ICON_TUNE.codepoint).font(icons::font(icons::ICON_TUNE, 24.0)).color(p.primary));
         ui.label(egui::RichText::new(t("Options")).font(theme::semibold(20.0)).color(p.on_surface));
@@ -137,10 +136,11 @@ pub fn show(app: &mut App, ui: &mut Ui) -> bool {
     ui.add_space(6.0);
 
     let before = app.s.clone();
-    const BODY_H: f32 = 470.0;
-    // Same height for every tab, so the dialog doesn't jump when switching.
-    ui.allocate_ui(vec2(ui.available_width(), BODY_H), |ui| {
-        ui.set_min_height(BODY_H);
+    let body_h = (ui.available_height() - 64.0).clamp(180.0, 700.0);
+    // Size from the current parent window; the ScrollArea reflows whenever
+    // the main window is resized while Settings remains open.
+    ui.allocate_ui(vec2(ui.available_width(), body_h), |ui| {
+        ui.set_min_height(body_h);
         // Use a solid, allocated scrollbar lane. The default egui scrollbar is
         // floating with zero allocated width, which made the narrow thumb
         // difficult to hit in this fixed-height Settings dialog.
@@ -155,8 +155,8 @@ pub fn show(app: &mut App, ui: &mut Ui) -> bool {
         }
         egui::ScrollArea::vertical()
             .id_salt(("options-scroll", app.options_tab as u8))
-            .min_scrolled_height(BODY_H)
-            .max_height(BODY_H)
+            .min_scrolled_height(body_h)
+            .max_height(body_h)
             .auto_shrink([false, false])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .scroll_source(egui::scroll_area::ScrollSource {

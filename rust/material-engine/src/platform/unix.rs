@@ -267,6 +267,11 @@ pub fn has_native_drag() -> bool {
     false
 }
 
+/// Native OLE drag-out is unavailable on non-Windows targets.
+pub fn primary_button_down() -> bool {
+    false
+}
+
 pub fn should_start_native_drag() -> bool {
     false
 }

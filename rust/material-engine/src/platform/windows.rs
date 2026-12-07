@@ -654,27 +654,32 @@ pub fn apply_window_appearance(
             &dark_value as *const _ as *const core::ffi::c_void,
             std::mem::size_of_val(&dark_value) as u32,
         );
-        let _ = DwmSetWindowAttribute(
+        let backdrop_result = DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
             &backdrop_type as *const _ as *const core::ffi::c_void,
             std::mem::size_of_val(&backdrop_type) as u32,
         );
-        // Always write the accent policy, including the disabled state.  This
-        // clears stale Acrylic/Glass composition when the user switches back
-        // to Solid, and makes the same policy cover the whole main HWND.
-        let (state, alpha, rgb) = match material {
-            crate::settings::MaterialMode::Solid => (0, 0, 0x000000u32),
-            crate::settings::MaterialMode::Glass => (
-                3,
-                if dark { 120 } else { 200 },
-                if dark { 0x000000u32 } else { 0xFFFFFFu32 },
-            ),
-            crate::settings::MaterialMode::Acrylic => (
-                4,
-                if dark { 120 } else { 200 },
-                if dark { 0x000000u32 } else { 0xFFFFFFu32 },
-            ),
+        // Windows 11 22H2+ draws Mica/Acrylic behind the full top-level HWND.
+        // Do not layer the undocumented accent blur over a successful DWM
+        // backdrop: that second compositor effect can make the client panels
+        // appear solid. Accent Policy is used only as an older-Windows fallback.
+        let (state, alpha, rgb) = if backdrop_result.is_ok() {
+            (0, 0, 0x000000u32) // also clears any stale legacy accent state
+        } else {
+            match material {
+                crate::settings::MaterialMode::Solid => (0, 0, 0x000000u32),
+                crate::settings::MaterialMode::Glass => (
+                    3,
+                    if dark { 112 } else { 176 },
+                    if dark { 0x000000u32 } else { 0xFFFFFFu32 },
+                ),
+                crate::settings::MaterialMode::Acrylic => (
+                    4,
+                    if dark { 104 } else { 160 },
+                    if dark { 0x000000u32 } else { 0xFFFFFFu32 },
+                ),
+            }
         };
         let color = (alpha << 24) | ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
         let mut policy = AccentPolicy {
@@ -1057,6 +1062,29 @@ pub fn is_external_location(path: &Path) -> bool {
     }
 }
 
+/// Keeps the UI thread in an OLE-enabled STA for native shell drag-and-drop.
+pub struct OleStaGuard {
+    initialized: bool,
+}
+
+impl Drop for OleStaGuard {
+    fn drop(&mut self) {
+        if self.initialized {
+            unsafe { windows::Win32::System::Ole::OleUninitialize() };
+        }
+    }
+}
+
+pub fn initialize_ole_sta() -> OleStaGuard {
+    match unsafe { windows::Win32::System::Ole::OleInitialize(None) } {
+        Ok(()) => OleStaGuard { initialized: true },
+        Err(error) => {
+            crate::startup::log(format!("OLE STA initialization failed: {error}"));
+            OleStaGuard { initialized: false }
+        }
+    }
+}
+
 pub fn has_native_drag() -> bool {
     true
 }
@@ -1064,6 +1092,11 @@ pub fn has_native_drag() -> bool {
 /// Returns true only while the user is dragging with the primary button down
 /// and the global cursor has crossed the top-level MyExplorer window bounds.
 /// This avoids relying on egui pointer coordinates after WM_MOUSELEAVE.
+pub fn primary_button_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    unsafe { GetAsyncKeyState(0x01) < 0 }
+}
+
 pub fn should_start_native_drag() -> bool {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
@@ -1096,16 +1129,15 @@ pub fn should_start_native_drag() -> bool {
 pub fn start_native_drag(paths: &[PathBuf]) -> bool {
     use std::sync::atomic::AtomicU32;
     use windows::core::{GUID, HRESULT, IUnknown_Vtbl, Interface, BOOL};
-    use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP};
+    use windows::Win32::Foundation::DRAGDROP_S_CANCEL;
     use windows::Win32::System::Com::IDataObject;
     use windows::Win32::System::Ole::{
-        IDropSource, IDropSource_Vtbl, OleInitialize, OleUninitialize, DROPEFFECT, DROPEFFECT_COPY,
-        DROPEFFECT_LINK, DROPEFFECT_MOVE,
+        IDropSource, IDropSource_Vtbl, OleInitialize, OleUninitialize, DROPEFFECT,
+        DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
     };
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHCreateDataObject, SHDoDragDrop};
-
-    const DRAGDROP_S_USEDEFAULTCURSORS: HRESULT = HRESULT(0x0004_0100_u32 as i32);
+    use windows::Win32::UI::WindowsAndMessaging::{LoadCursorW, SetCursor, IDC_HAND, IDC_NO};
 
     #[repr(C)]
     struct ShellDropSource {
@@ -1186,9 +1218,14 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
 
     unsafe extern "system" fn shell_drop_source_give_feedback(
         _this: *mut core::ffi::c_void,
-        _dweffect: DROPEFFECT,
+        dweffect: DROPEFFECT,
     ) -> HRESULT {
-        DRAGDROP_S_USEDEFAULTCURSORS
+        // Explorer-style pointer feedback: a hand while a target accepts the
+        // data, and the prohibited symbol while the target rejects the drop.
+        let valid = DROPEFFECT_COPY.0 | DROPEFFECT_MOVE.0 | DROPEFFECT_LINK.0;
+        let cursor_id = if dweffect.0 & valid != 0 { IDC_HAND } else { IDC_NO };
+        unsafe { let _ = SetCursor(LoadCursorW(None, cursor_id).ok()); }
+        windows::Win32::Foundation::S_OK
     }
 
     static DROP_SOURCE_VTABLE: std::sync::OnceLock<ShellDropSourceVtbl> =
@@ -1250,21 +1287,59 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
         let owner = (hwnd != 0).then_some(HWND(hwnd as *mut core::ffi::c_void));
 
         let allowed_effects = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
-        let res = match data {
+        let accepted = match data {
             Ok(d) => {
-                // Ensure cursor position is initialized before modal OLE drag loop.
+                // Ensure cursor position is initialized before the modal Shell OLE loop.
                 let mut pt = POINT::default();
                 let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
-                // Release egui's mouse capture before handing the gesture to
-                // OLE; otherwise other windows may never receive the drop.
+                // Release egui's mouse capture so the Shell can deliver the
+                // gesture to Desktop, Explorer, browsers and other drop targets.
                 let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-                SHDoDragDrop(owner, &d, Some(&drop_source), allowed_effects)
+                // The Shell helper supplies a generic drag image when the HWND
+                // cannot provide DI_GETDRAGIMAGE and runs the standard OLE loop.
+                match SHDoDragDrop(owner, &d, Some(&drop_source), allowed_effects) {
+                    Ok(effect) => {
+                        let dropped = effect.0 != 0;
+                        // A copy leaves the source untouched. For an unoptimized
+                        // move, the target reports DROPEFFECT_MOVE and expects
+                        // the source to remove originals. Optimized Shell moves
+                        // have already removed them; these best-effort cleanups
+                        // then encounter NotFound, which is harmless.
+                        if dropped && (effect.0 & DROPEFFECT_MOVE.0) != 0 {
+                            for path in paths {
+                                let result = match std::fs::symlink_metadata(path) {
+                                    Ok(metadata) if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() => {
+                                        std::fs::remove_dir_all(path)
+                                    }
+                                    Ok(_) => std::fs::remove_file(path),
+                                    Err(error) => Err(error),
+                                };
+                                if let Err(error) = result {
+                                    if error.kind() != std::io::ErrorKind::NotFound {
+                                        crate::startup::log(format!(
+                                            "OLE move cleanup failed for {}: {error}",
+                                            path.display()
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        dropped
+                    }
+                    Err(error) => {
+                        crate::startup::log(format!("Shell OLE drag failed: {error}"));
+                        false
+                    }
+                }
             }
-            Err(e) => Err(e),
+            Err(error) => {
+                crate::startup::log(format!("Shell IDataObject creation failed: {error}"));
+                false
+            }
         };
 
         drop(drop_source);
-        matches!(res, Ok(effect) if effect.0 != 0)
+        accepted
     }
 }
 
@@ -1580,29 +1655,43 @@ pub fn default_file_manager_exe() -> Option<PathBuf> {
 }
 
 fn apply_this_pc_keys(root: HKEY, launch_this_pc: &str, best_effort: bool) -> Result<(), String> {
-    let desktop_cmd = format!(r"{THIS_PC_DESKTOP_CLSID}\shell\open\command");
-    let desktop_new_cmd = format!(r"{THIS_PC_DESKTOP_CLSID}\shell\opennewwindow\command");
-    let win_e_cmd = format!(r"{THIS_PC_WIN_E_CLSID}\shell\opennewwindow\command");
+    let desktop_shell = format!(r"{THIS_PC_DESKTOP_CLSID}\shell");
+    let desktop_open_verb = format!(r"{desktop_shell}\open");
+    let desktop_new_verb = format!(r"{desktop_shell}\opennewwindow");
+    let desktop_cmd = format!(r"{desktop_open_verb}\command");
+    let desktop_new_cmd = format!(r"{desktop_new_verb}\command");
 
-    let r1 = set_with_backup(root, &desktop_cmd, None, launch_this_pc);
-    // The shell checks for DelegateExecute on these namespace verbs.  Keep
-    // the value present but empty so the registered command is executed
-    // instead of dispatching the request to Explorer's namespace delegate.
-    let r2 = set_with_backup(root, &desktop_cmd, Some("DelegateExecute"), "");
+    let win_e_shell = format!(r"{THIS_PC_WIN_E_CLSID}\shell");
+    let win_e_open_verb = format!(r"{win_e_shell}\open");
+    let win_e_new_verb = format!(r"{win_e_shell}\opennewwindow");
+    let win_e_open_cmd = format!(r"{win_e_open_verb}\command");
+    let win_e_new_cmd = format!(r"{win_e_new_verb}\command");
 
-    let r3 = set_with_backup(root, &desktop_new_cmd, None, launch_this_pc);
-    let r4 = set_with_backup(root, &desktop_new_cmd, Some("DelegateExecute"), "");
-
-    let r5 = set_with_backup(root, &win_e_cmd, None, launch_this_pc);
-    let r6 = set_with_backup(root, &win_e_cmd, Some("DelegateExecute"), "");
-
-    if !best_effort {
-        r1?;
-        r2?;
-        r3?;
-        r4?;
-        r5?;
-        r6?;
+    // Register an explicit default verb as well as both open forms. Some
+    // Windows builds enter the This PC namespace through `open`, others use
+    // `opennewwindow` (the Win+E activation CLSID). Back up every touched
+    // value so Restore Windows Explorer can put the exact previous state back.
+    let entries: [(&str, Option<&str>, &str); 14] = [
+        (&desktop_shell, None, "open"),
+        (&desktop_open_verb, None, "Open in MyExplorer"),
+        (&desktop_cmd, None, launch_this_pc),
+        (&desktop_cmd, Some("DelegateExecute"), ""),
+        (&desktop_new_verb, None, "Open in new MyExplorer window"),
+        (&desktop_new_cmd, None, launch_this_pc),
+        (&desktop_new_cmd, Some("DelegateExecute"), ""),
+        (&win_e_shell, None, "opennewwindow"),
+        (&win_e_open_verb, None, "Open in MyExplorer"),
+        (&win_e_open_cmd, None, launch_this_pc),
+        (&win_e_open_cmd, Some("DelegateExecute"), ""),
+        (&win_e_new_verb, None, "Open in new MyExplorer window"),
+        (&win_e_new_cmd, None, launch_this_pc),
+        (&win_e_new_cmd, Some("DelegateExecute"), ""),
+    ];
+    for (subkey, name, value) in entries {
+        let result = set_with_backup(root, subkey, name, value);
+        if !best_effort {
+            result?;
+        }
     }
     Ok(())
 }
