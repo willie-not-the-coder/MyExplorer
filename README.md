@@ -54,3 +54,8 @@ Patch09 restores the two Windows release helper scripts under `scripts/build/` a
 ## Patch11 interaction and layout fixes
 
 Patch11 improves current-frame shortcut focus handling and file clipboard paste, adds persistent selection payloads and OLE STA drag-out with Windows cursor feedback and move completion, extends This PC / Win+E namespace verbs, enables DWM full-window Mica/Acrylic backdrops with translucent egui surfaces, sizes Settings and Disk Analyzer dialogs relative to the current window, aligns the command/address rows, and keeps Analyze Disk only in the This PC command bar. See `PATCH11-CHANGELOG.md` for implementation details, Windows limitations and the target-platform test checklist.
+
+
+## Patch13 drag, clipboard and transparency engine
+
+Patch13 adapts the supplied donor's persistent drag lifecycle and Shell-native `IDataObject`/`SHDoDragDrop` drag-out to MyExplorer's own Rust modules, repairs file Ctrl+V dispatch, adds the drag hand symbol, introduces Solid/Color/Glass/Acrylic material modes with a maximum 50% manual transparency setting, and reduces title/address/command chrome heights by 10%. See `PATCH13-CHANGELOG.md` and `PATCH13-VERIFICATION.md`. Windows compilation and shell/DWM runtime validation are still required.

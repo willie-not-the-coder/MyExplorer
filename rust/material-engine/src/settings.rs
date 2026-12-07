@@ -61,8 +61,13 @@ pub enum CornerStyle {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MaterialMode {
+    /// Fully opaque application surfaces; no backdrop.
     Solid,
+    /// Accent-tinted translucent surfaces without background blur.
+    Color,
+    /// Full-window blur-behind composition.
     Glass,
+    /// Windows Desktop Acrylic backdrop where supported, with a legacy fallback.
     Acrylic,
 }
 
@@ -178,6 +183,8 @@ pub struct Settings {
     pub corner_style: CornerStyle,
     /// Native backdrop mode; Solid is the conservative default.
     pub material: MaterialMode,
+    /// User-selected transparency, clamped to 0..=50 percent.
+    pub transparency_percent: u8,
     pub restore_tabs: bool,
     pub favorites: Vec<Favorite>,
     pub fav_bar: bool,
@@ -273,6 +280,7 @@ impl Default for Settings {
             split_ratio: 0.5,
             corner_style: CornerStyle::Rounded,
             material: MaterialMode::Solid,
+            transparency_percent: 25,
             restore_tabs: true,
             favorites: Vec::new(),
             fav_bar: true,
@@ -428,6 +436,7 @@ impl Settings {
                 self.font_family = d.font_family;
                 self.corner_style = d.corner_style;
                 self.material = d.material;
+                self.transparency_percent = d.transparency_percent;
             }
             OptCat::Advanced => {
                 self.update_check = d.update_check;

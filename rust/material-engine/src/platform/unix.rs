@@ -77,6 +77,10 @@ pub fn clipboard_has_files() -> bool {
     false
 }
 
+pub fn clipboard_sequence_number() -> Option<u32> {
+    None
+}
+
 pub fn get_clipboard_files() -> Option<(Vec<PathBuf>, bool)> {
     None
 }
@@ -272,6 +276,10 @@ pub fn primary_button_down() -> bool {
     false
 }
 
+pub fn cursor_distance_from_client(_start: egui::Pos2, _pixels_per_point: f32) -> Option<f32> {
+    None
+}
+
 pub fn should_start_native_drag() -> bool {
     false
 }
@@ -335,6 +343,7 @@ pub fn forward_to_explorer(_args: &[std::ffi::OsString]) -> bool {
 
 pub fn apply_window_appearance(
     _material: crate::settings::MaterialMode,
+    _transparency_percent: u8,
     _corners: crate::settings::CornerStyle,
     _dark: bool,
 ) {}

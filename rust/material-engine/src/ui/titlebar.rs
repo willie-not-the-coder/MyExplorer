@@ -8,7 +8,7 @@ use crate::ui::theme::{self, blend};
 use crate::ui::widgets;
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Rect, ResizeDirection, Sense, Ui, ViewportCommand};
 
-pub const HEIGHT: f32 = 42.0;
+pub const HEIGHT: f32 = 37.8;
 
 pub fn location_icon(loc: &Location) -> (Icon, Option<Color32>) {
     let p = widgets::pal();
@@ -32,11 +32,9 @@ pub fn location_icon(loc: &Location) -> (Icon, Option<Color32>) {
 }
 
 pub fn strip_color(p: &theme::Palette) -> Color32 {
-    if p.dark {
-        p.surface_lowest
-    } else {
-        p.surface_highest
-    }
+    // Use the same alpha-capable base surface as the address, ribbon and
+    // navigation panels so the material engine is visible through the chrome.
+    p.bg
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {

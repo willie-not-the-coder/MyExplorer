@@ -40,6 +40,7 @@ required_files = [
     "res/MyExplorer.ico",
     "res/MyExplorer.manifest",
     "rust/material-engine/src/main.rs",
+    "rust/material-engine/src/material.rs",
     "rust/material-engine/src/startup.rs",
     "rust/material-engine/src/app.rs",
     "rust/material-engine/src/settings.rs",
@@ -119,6 +120,9 @@ require("Win32_Security" in win_features and "Win32_UI_Shell_Common" in win_feat
         "Windows CreateFileW and Shell Common APIs are missing required feature gates")
 require("Win32_UI_Input_KeyboardAndMouse" in win_features,
         "Native drag-out cursor/button and capture APIs lack their Windows feature gate")
+require("Win32_System_DataExchange" in win_features and "Win32_System_Ole" in win_features and
+        "Win32_UI_Shell" in win_features,
+        "Clipboard sequence, OLE initialization and Shell drag APIs are missing their Windows features")
 
 # Compile compatibility with the pinned eframe/egui 0.36.2 + windows 0.61 API.
 rs_sources = "\n".join(
@@ -153,10 +157,13 @@ require("scripts\\build\\stamp-build.ps1" in build and "powershell" in build,
 require("FAST_BUILD_VERSION" in read("scripts/build/stamp-build.ps1") and
         "build-version.txt" in read("scripts/build/stamp-build.ps1"),
         "Build-version stamping helper does not emit the header and version file expected by CI")
-require("query_continue_drag: shell_drop_source_query_continue_drag as *const () as usize" in windows,
-        "Shell IDropSource vtable still uses a direct function-item-to-integer cast")
-require("query_continue_drag: shell_drop_source_query_continue_drag as usize" not in windows,
-        "Compiler-warning direct function-item-to-integer cast remains in the shell drag vtable")
+require("SHDoDragDrop(Some(owner), &data, None, allowed)" in windows and
+        "SHCreateShellItemArrayFromIDLists(&pidls)" in windows and
+        "BindToHandler(None, &BHID_DataObject)" in windows,
+        "Native Shell drag does not use a Shell item-array IDataObject")
+require("query_continue_drag: shell_drop_source_query_continue_drag as usize" not in windows and
+        "struct ShellDropSourceVtbl" not in windows,
+        "Hand-written IDropSource vtable remains in the native drag implementation")
 build_step_marker = "      - name: Build MyExplorer portable executable"
 if build_step_marker in workflow_text:
     build_step = workflow_text.split(build_step_marker, 1)[1].split("      - name:", 1)[0]
@@ -298,9 +305,9 @@ require("App::new: begin" in app and "first frame completed" in main_rs and
         "Startup timing checkpoints do not cover app construction and first-frame UI phases")
 require("last_appearance" in main_rs and "self.last_appearance != Some(appearance)" in main_rs,
         "Native window composition settings are still reapplied on every UI frame")
-require("theme_key: Option<(bool, [u8; 3], MaterialMode, crate::settings::CornerStyle)>" in app and
-        "Some((dark, seed, self.s.material, self.s.corner_style))" in app,
-        "Theme cache omits material/corner settings, leaving egui widgets with stale corner radii or surface colors")
+require("theme_key: Option<(bool, [u8; 3], MaterialMode, u8, crate::settings::CornerStyle)>" in app and
+        "Some((dark, seed, self.s.material, self.s.transparency_percent, self.s.corner_style))" in app,
+        "Theme cache omits material/opacity/corner settings, leaving egui widgets with stale surface colors")
 require("window_handle_set" in main_rs and "window handle initialized" in main_rs,
         "Native HWND initialization is not retried/diagnosed")
 require("app.first_frame_done && self.last_appearance != Some(appearance)" in main_rs and "request_repaint_after(Duration::from_millis(120))" in main_rs,
@@ -453,14 +460,17 @@ require("GetCursorPos" in windows and "GetWindowRect" in windows and
         "KeyboardAndMouse::GetAsyncKeyState" in windows and "should_start_native_drag" in main_rs and
         "pub drag_out_pending: Option<DragPayload>" in app and "app.drag_out_pending.clone()" in main_rs,
         "External drag-out does not retain its source payload across the egui viewport boundary")
-require("SHCreateDataObject" in windows and "SHDoDragDrop(owner, &d, Some(&drop_source), allowed_effects)" in windows and
-        "OleInitialize(None)" in windows and "KeyboardAndMouse::ReleaseCapture()" in windows,
-        "Native shell drag does not initialize OLE STA, release mouse capture, and invoke the Shell drag helper")
-require("effect.0 & DROPEFFECT_MOVE.0" in windows and "std::fs::remove_dir_all(path)" in windows and
-        "std::fs::remove_file(path)" in windows and "app.mark_active_directory_dirty()" in main_rs,
-        "An unoptimized OLE move does not remove its source item and refresh the active folder")
-require("IDC_HAND" in windows and "IDC_NO" in windows and "shell_drop_source_give_feedback" in windows,
-        "Native drag source does not show Windows hand/no-drop cursor feedback")
+require("SHParseDisplayName" in windows and "SHCreateShellItemArrayFromIDLists(&pidls)" in windows and
+        "BindToHandler(None, &BHID_DataObject)" in windows and
+        "SHDoDragDrop(Some(owner), &data, None, allowed)" in windows and
+        "OleInitialize(None)" in windows and "OleUninitialize()" in windows and
+        "KeyboardAndMouse::ReleaseCapture()" in windows,
+        "Native shell drag does not initialize OLE STA and invoke the Shell-owned IDataObject drag helper")
+require("app.mark_active_directory_dirty()" in main_rs and "effect.0 & allowed.0 != 0" in windows,
+        "Native OLE drop result does not refresh the source view after a successful move/copy")
+require("CursorIcon::Grabbing" in read("rust/material-engine/src/ui/dialogs.rs") and
+        "ICON_BACK_HAND" in read("rust/material-engine/src/ui/dialogs.rs"),
+        "In-app drag feedback is missing its grab cursor and hand symbol")
 require("pub fn primary_button_down() -> bool {\n    false" in unix and "pub fn should_start_native_drag() -> bool {\n    false" in unix,
         "Non-Windows native drag/button-state fallbacks are missing")
 require("native_menu_pending.take()" in main_rs and
@@ -500,9 +510,11 @@ require(ui_frame.index("ui::root(app, ui);") < ui_frame.index("app.handle_keys(&
 require("THIS_PC_DESKTOP_CLSID" in windows and "THIS_PC_WIN_E_CLSID" in windows and
         'Some("DelegateExecute")' in windows and "apply_this_pc_keys(hkcu, &launch_this_pc, false)?" in windows,
         "This PC / Win+E per-user namespace handlers are not backed up and overridden")
-require("pub const COMMAND_HEIGHT: f32 = ADDRESS_HEIGHT;" in toolbar and
-        "shrink2(vec2(10.0, 4.0))" in toolbar and "let h = 36.0;" in toolbar,
-        "Command-bar vertical spacing and button height are not aligned with the address bar")
+require("pub const ADDRESS_HEIGHT: f32 = 39.6;" in toolbar and
+        "pub const COMMAND_HEIGHT: f32 = ADDRESS_HEIGHT;" in toolbar and
+        "shrink2(vec2(10.0, 3.6))" in toolbar and "let h = 32.4;" in toolbar and
+        "pub const HEIGHT: f32 = 37.8;" in read("rust/material-engine/src/ui/titlebar.rs"),
+        "Address, ribbon/title and command bars have not been reduced by 10% and aligned")
 require('t("Analyze disk")' in toolbar and 't("Analyze disk")' not in read("rust/material-engine/src/ui/pages.rs") and
         't("Analyze drive")' not in read("rust/material-engine/src/ui/pages.rs") and
         '"analyze-disk-card"' not in read("rust/material-engine/src/ui/pages.rs"),
@@ -512,21 +524,108 @@ require("dialog_width = (viewport.width() * (2.0 / 3.0))" in read("rust/material
         "ui.available_height()" in read("rust/material-engine/src/ui/options.rs"),
         "Disk Analyzer and Settings do not size responsively to approximately two thirds of the current window")
 require("backdrop_result.is_ok()" in windows and "DWMWA_SYSTEMBACKDROP_TYPE" in windows and
-        "MaterialMode::Glass => 172" in app and "MaterialMode::Acrylic => 144" in app,
-        "Full-window DWM backdrop is still layered with opaque accent surfaces instead of translucent app panels")
-require("let text_focus = ctx.egui_wants_keyboard_input();" in app and
-        "consume(sc(ctrl, Key::Z))" in app,
-        "Ctrl+Z shortcut is not routed when file focus is active")
+        "crate::material::apply_palette(&mut self.pal, self.s.material, self.s.transparency_percent)" in app and
+        "pub fn apply_palette" in read("rust/material-engine/src/material.rs"),
+        "Full-window DWM backdrop is not paired with the Rust surface-opacity engine")
+require("let text_focus = self.text_input_focused;" in app and
+        "consume(sc(ctrl, Key::Z))" in app and "consume(sc(ctrl, Key::V))" in app and
+        "app.text_input_focused = false" in content,
+        "Ctrl+V/Ctrl+Z shortcut routing still retains stale text-field focus")
 
 # Patch12 compiler-error regressions from the Windows CI build.
 dialogs_rs = read("rust/material-engine/src/ui/dialogs.rs")
-require("use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP};" in windows,
-        "IDropSource QueryContinueDrag does not import DRAGDROP_S_DROP from Win32 Foundation")
+require("OleInitialize(None)" in windows and "SHDoDragDrop(Some(owner), &data, None, allowed)" in windows,
+        "Windows drag implementation lacks the native OLE initialization and Shell drag result path")
 require("unwrap_or_else(|| ctx.content_rect())" in dialogs_rs and "ctx.screen_rect()" not in dialogs_rs,
         "Dialog viewport fallback still calls the removed egui Context::screen_rect API")
 require("egui::DragAndDrop::payload::<app::DragPayload>(ctx)" in main_rs and
         ".map(|payload| payload.as_ref().clone())" in main_rs,
         "Native drag-out does not convert egui's Arc<DragPayload> into the owned app payload type")
+
+# Patch13: donor-style persistent mouse drag, clipboard focus routing and Rust material engine.
+material_rs = read("rust/material-engine/src/material.rs")
+require("pub struct DragCandidate" in app and "pub fn advance_file_drag" in app and
+        "distance <= 4.0" in app and "cursor_distance_from_client(candidate.start" in app,
+        "File drag source does not retain mouse-down state through a four-pixel threshold")
+require("app.drag_candidate = Some(crate::app::DragCandidate" in content and
+        "resp.drag_started_by(egui::PointerButton::Primary)" in content and
+        "egui::DragAndDrop::set_payload(ui.ctx(), payload)" in content,
+        "File rows do not create a persistent source candidate plus egui payload for in-app drops")
+require("app.advance_file_drag(&ctx)" in main_rs and "should_start_native_drag" in main_rs,
+        "Persistent file drag state is not promoted before the native Shell boundary check")
+require("GetClipboardSequenceNumber" in windows and "clipboard_sequence_number" in unix and
+        "clipboard_sequence_matches(clip.sequence, current_sequence)" in app and
+        "clipboard_sequence_matches" in app,
+        "Ctrl+V clipboard arbitration cannot detect replacement of MyExplorer's cached file clipboard")
+require("app.text_input_focused = false" in content and "find_text_focused" in findbar and
+        "let text_focus = self.text_input_focused;" in app,
+        "File click does not release the current-frame text-field shortcut focus latch")
+require("pub const MAX_TRANSPARENCY_PERCENT: u8 = 50" in material_rs and
+        "percent.min(MAX_TRANSPARENCY_PERCENT)" in material_rs and
+        "0..=50" in options,
+        "Manual surface transparency is not capped at 50 percent")
+require("MaterialMode::Solid" in options and "MaterialMode::Color" in options and
+        "MaterialMode::Glass" in options and "MaterialMode::Acrylic" in options,
+        "Solid, Color, Glass and Acrylic material modes are not all exposed")
+require("palette.bg = transform(palette.bg)" in material_rs and
+        "palette.card = transform(palette.card)" in material_rs and
+        "palette.surface_high = transform(palette.surface_high)" in material_rs and
+        "p.bg" in read("rust/material-engine/src/ui/navpane.rs") and
+        "p.bg" in read("rust/material-engine/src/ui/toolbar.rs"),
+        "Rust material pipeline does not reach the navigation, address and command surfaces")
+require("Color32::from_rgba_unmultiplied" in material_rs and
+        "with_transparent(transparent_window)" in main_rs and "[0.0, 0.0, 0.0, 0.0]" in main_rs,
+        "Window compositor clear and alpha-capable Rust palette are not connected")
+require("pub const HEIGHT: f32 = 37.8" in read("rust/material-engine/src/ui/titlebar.rs") and
+        "pub const ADDRESS_HEIGHT: f32 = 39.6" in toolbar and
+        "pub const COMMAND_HEIGHT: f32 = ADDRESS_HEIGHT" in toolbar and
+        "rect.shrink2(vec2(10.0, 3.6))" in toolbar,
+        "10 percent reduced top bars do not share the same compact height model")
+
+# Patch13: donor-derived drag lifecycle, robust file paste, and material surfaces.
+require(app.count("pub struct DragCandidate") == 1 and
+        app.count("pub fn advance_file_drag") == 1 and
+        app.count("drag_candidate: None,") == 1,
+        "Persistent drag candidate has duplicate or missing Rust declarations/initialization")
+require("cursor_distance_from_client(candidate.start, ctx.pixels_per_point())" in app and
+        "ClientToScreen(hwnd, &mut origin)" in windows and
+        "GetCursorPos(&mut cursor)" in windows and
+        "pointer.distance(candidate.start)" not in app,
+        "Drag threshold is not measured against the live global cursor after WM_MOUSELEAVE")
+require("SHCreateShellItemArrayFromIDLists(&pidls)" in windows and
+        "BindToHandler(None, &BHID_DataObject)" in windows and
+        "SHDoDragDrop(Some(owner), &data, None, allowed)" in windows and
+        "ICON_BACK_HAND" in read("rust/material-engine/src/ui/dialogs.rs"),
+        "Shell-native file drag or its back-of-hand drag indicator is missing")
+require("clipboard_sequence_matches(clip.sequence, current_sequence)" in app and
+        "CF_HDROP clipboard write failed; keeping an in-process fallback" in app and
+        "external_clipboard_replacement_invalidates_cached_file_paths" in app,
+        "Ctrl+V does not arbitrate local and external file clipboards or test stale-cache invalidation")
+require("let file_paste_index = raw.events.iter().position" in main_rs and
+        "platform::clipboard_has_files()" in main_rs and
+        "self.app.cmds.push(app::Cmd::Paste)" in main_rs and
+        main_rs.index("let file_paste_index = raw.events.iter().position") < main_rs.index("if !ctx.egui_wants_keyboard_input()"),
+        "Ctrl+V file clipboard is not queued directly before egui text-input translation")
+require("let down = egui_down || (crate::platform::has_native_drag() && crate::platform::primary_button_down())" in app,
+        "External drag promotion still depends only on egui pointer state after WM_MOUSELEAVE")
+require("&format!(\"{} (Alt+P)\", t(\"Preview pane\"))" in toolbar and
+        '&format!"' not in toolbar,
+        "Narrow toolbar contains malformed format! syntax")
+require("pub fn cursor_distance_from_client" in windows and
+        "pub fn cursor_distance_from_client" in unix,
+        "Global drag pointer distance lacks a non-Windows fallback")
+require("use windows::Win32::Graphics::Gdi::ClientToScreen;" in windows and
+        "use windows::Win32::UI::WindowsAndMessaging::{ClientToScreen, GetCursorPos}" not in windows and
+        "!ClientToScreen(hwnd, &mut origin).as_bool()" in windows,
+        "ClientToScreen must use the GDI module and check its BOOL return value")
+require("pub const ADDRESS_HEIGHT: f32 = 39.6;" in toolbar and
+        "pub const HEIGHT: f32 = 37.8;" in read("rust/material-engine/src/ui/titlebar.rs") and
+        "let h = 32.4;" in toolbar,
+        "Address/title/command rows are not reduced by ten percent")
+require("MaterialMode::Solid" in material_rs and "MaterialMode::Color" in material_rs and
+        "MaterialMode::Glass" in material_rs and "MaterialMode::Acrylic" in material_rs and
+        "MAX_TRANSPARENCY_PERCENT: u8 = 50" in material_rs,
+        "Rust material engine does not provide all four modes with a 50 percent transparency cap")
 
 if errors:
     print("MyExplorer Rust source verification: FAILED")

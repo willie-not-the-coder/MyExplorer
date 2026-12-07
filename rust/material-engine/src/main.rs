@@ -17,6 +17,7 @@ mod i18n;
 mod imaging;
 mod index;
 mod model;
+mod material;
 mod platform;
 mod preview;
 mod search;
@@ -39,7 +40,7 @@ struct Shell {
     app: app::App,
     last_geometry: Option<([f32; 2], bool)>,
     window_handle_set: bool,
-    last_appearance: Option<(settings::MaterialMode, settings::CornerStyle, bool)>,
+    last_appearance: Option<(settings::MaterialMode, u8, settings::CornerStyle, bool)>,
 }
 
 fn persisted_window_size(inner_rect: Option<egui::Rect>, zoom_factor: f32) -> Option<[f32; 2]> {
@@ -69,7 +70,7 @@ impl eframe::App for Shell {
         app.apply_theme(&ctx);
         #[cfg(windows)]
         {
-            let appearance = (app.s.material, app.s.corner_style, app.is_dark(&ctx));
+            let appearance = (app.s.material, app.s.transparency_percent.min(50), app.s.corner_style, app.is_dark(&ctx));
             // DWM/composition mutations are applied once after the first frame
             // and whenever material, corner style, or dark mode changes.
             if self.window_handle_set && app.first_frame_done && self.last_appearance != Some(appearance) {
@@ -77,11 +78,11 @@ impl eframe::App for Shell {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Transparent(
                     appearance.0 != settings::MaterialMode::Solid,
                 ));
-                platform::apply_window_appearance(appearance.0, appearance.1, appearance.2);
+                platform::apply_window_appearance(appearance.0, appearance.1, appearance.2, appearance.3);
                 self.last_appearance = Some(appearance);
                 startup::log(format!(
                     "native window appearance: applied {:?}/{:?}/dark={}",
-                    appearance.0, appearance.1, appearance.2
+                    appearance.0, appearance.2, appearance.3
                 ));
             } else if self.window_handle_set && !app.first_frame_done {
                 ctx.request_repaint_after(Duration::from_millis(120));
@@ -99,7 +100,9 @@ impl eframe::App for Shell {
         // Paint controls before dispatching shortcuts so egui's focus state
         // reflects clicks in this frame. This prevents a stale TextEdit focus
         // from swallowing file operations such as Ctrl+V or Ctrl+Z.
+        app.text_input_focused = false;
         ui::root(app, ui);
+        app.advance_file_drag(&ctx);
         if first_frame { startup::log("first frame: root explorer UI painted"); }
         app.handle_keys(&ctx);
         app.run_cmds(&ctx);
@@ -190,6 +193,29 @@ impl eframe::App for Shell {
                 modifiers: egui::Modifiers::default(),
             });
         }
+        // File paste is a filesystem command, not a text-edit event. Route it
+        // before egui's clipboard translation whenever MyExplorer does not
+        // own a text field and CF_HDROP (or the in-process fallback) is set.
+        // This avoids egui consuming Ctrl+V as Event::Paste on a stale focus
+        // owner before App::handle_keys can dispatch Cmd::Paste.
+        let file_paste_index = raw.events.iter().position(|event| matches!(
+            event,
+            egui::Event::Key {
+                key: egui::Key::V,
+                pressed: true,
+                modifiers,
+                ..
+            } if (modifiers.command || modifiers.ctrl) && !modifiers.alt && !modifiers.shift
+        ));
+        if !self.app.text_input_focused
+            && (self.app.clip.is_some() || platform::clipboard_has_files())
+        {
+            if let Some(index) = file_paste_index {
+                raw.events.remove(index);
+                self.app.cmds.push(app::Cmd::Paste);
+            }
+        }
+
         if !ctx.egui_wants_keyboard_input() {
             return;
         }

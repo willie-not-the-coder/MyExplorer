@@ -1077,7 +1077,10 @@ pub fn toasts(app: &mut App, ctx: &egui::Context) {
 
 /// Ghost following the pointer while dragging items.
 pub fn drag_ghost(app: &App, ctx: &egui::Context) {
-    let Some(payload) = egui::DragAndDrop::payload::<DragPayload>(ctx) else { return };
+    let payload = app.drag_out_pending.clone().or_else(|| {
+        egui::DragAndDrop::payload::<DragPayload>(ctx).map(|payload| payload.as_ref().clone())
+    });
+    let Some(payload) = payload else { return };
     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     let Some(pos) = ctx.pointer_latest_pos() else { return };
     let p = app.pal;
@@ -1092,11 +1095,12 @@ pub fn drag_ghost(app: &App, ctx: &egui::Context) {
     let verb = if copy { t("Copy") } else { "→" };
     let text = format!("{verb}  {label}");
     let galley = painter.layout_no_wrap(text, theme::body(12.5), p.on_primary_container);
-    let r = Rect::from_min_size(pos + vec2(14.0, 14.0), galley.size() + vec2(44.0, 16.0));
+    let r = Rect::from_min_size(pos + vec2(14.0, 14.0), galley.size() + vec2(58.0, 16.0));
     painter.rect_filled(r.translate(vec2(0.0, 3.0)), widgets::ui_radius(12), p.shadow);
     painter.rect_filled(r, widgets::ui_radius(12), p.primary_container);
-    icons::paint(&painter, pos2(r.min.x + 18.0, r.center().y), icons::filled(if n > 1 { icons::ICON_FILE_COPY } else { icons::ICON_DRAFT }), 16.0, p.on_primary_container);
-    painter.galley(pos2(r.min.x + 32.0, r.center().y - galley.size().y / 2.0), galley, p.on_primary_container);
+    icons::paint(&painter, pos2(r.min.x + 16.0, r.center().y), icons::filled(if n > 1 { icons::ICON_FILE_COPY } else { icons::ICON_DRAFT }), 16.0, p.on_primary_container);
+    icons::paint(&painter, pos2(r.min.x + 35.0, r.center().y), icons::filled(icons::ICON_BACK_HAND), 16.0, p.on_primary_container);
+    painter.galley(pos2(r.min.x + 48.0, r.center().y - galley.size().y / 2.0), galley, p.on_primary_container);
     if n > 1 {
         let b = pos2(r.max.x - 2.0, r.min.y + 2.0);
         painter.circle_filled(b, 10.0, p.primary);

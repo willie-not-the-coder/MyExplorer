@@ -38,3 +38,10 @@ Windows caveats: DWM system backdrop types require Windows 11 build 22621 or lat
 ## Patch12 compiler-error repair — 2026-12-07
 
 Patch12 fixes the three diagnostics reported by the Patch11 Windows test build: imports `DRAGDROP_S_DROP` from `Win32::Foundation`, replaces the unavailable egui `Context::screen_rect()` fallback with `Context::content_rect()`, and maps egui's `Arc<DragPayload>` into the owned `DragPayload` type expected by the app's retained drag-out state. `scripts/verify-source.py` contains explicit regression checks for all three errors. A Windows release build remains pending on the GitHub Actions runner; no executable is claimed or included.
+
+
+## Patch13 donor-based drag, clipboard and material engine — 2026-12-07
+
+Patch13 reviews the uploaded donor source and adapts its persistent four-pixel drag lifecycle and Shell `IShellItemArray`/`BHID_DataObject`/`SHDoDragDrop` source path to MyExplorer's existing Rust/egui modules. It uses global Windows cursor/button state after `WM_MOUSELEAVE`, retains egui in-app drops, and adds a back-of-hand Material Symbol to the drag ghost. Ctrl+V file clipboard routing now queues `Cmd::Paste` directly before egui text-paste translation when no MyExplorer text field owns focus and file data is available; ordinary text input paste is preserved. The new Rust material engine supplies Solid, Color, Glass and Acrylic modes, a 0–50% manual transparency limit and shared translucent palette surfaces for the title/ribbon, address/command rows, sidebars and content. Top chrome dimensions are reduced by 10%.
+
+Patch13 source verification: **223 static checks passed**. The Windows `ClientToScreen` import and BOOL return-value handling are included in the verifier. A native Windows compile and runtime test remain pending because Cargo/rustc and the Windows GNU toolchain are not installed in this environment. See `PATCH13-CHANGELOG.md` and `PATCH13-VERIFICATION.md` for details and required Windows testing.

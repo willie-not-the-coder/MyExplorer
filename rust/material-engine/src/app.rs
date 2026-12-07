@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 pub struct Clip {
     pub paths: Vec<PathBuf>,
     pub cut: bool,
+    /// Clipboard sequence captured after a successful CF_HDROP write. If the
+    /// system clipboard changes later, this cached selection is no longer used.
+    pub sequence: Option<u32>,
 }
 
 #[derive(Default)]
@@ -95,6 +98,16 @@ pub struct ConflictUi {
 pub struct DragPayload {
     pub paths: Vec<PathBuf>,
 }
+
+#[derive(Clone)]
+pub struct DragCandidate {
+    pub start: egui::Pos2,
+    pub tab_id: u64,
+    pub source_index: u32,
+    pub select_source_on_start: bool,
+    pub payload: DragPayload,
+}
+
 
 /// Actions requested by the UI, executed after the frame's widgets.
 pub enum Cmd {
@@ -211,7 +224,7 @@ pub struct App {
     pub focus_search: bool,
     pub clipboard_has_files: bool,
     last_clip_poll: Instant,
-    theme_key: Option<(bool, [u8; 3], MaterialMode, crate::settings::CornerStyle)>,
+    theme_key: Option<(bool, [u8; 3], MaterialMode, u8, crate::settings::CornerStyle)>,
     pub thumb_count: i64,
     pub started: Instant,
     pub first_frame_done: bool,
@@ -219,6 +232,8 @@ pub struct App {
     /// Stable source payload kept while egui's pointer leaves the viewport;
     /// the Windows OLE loop takes ownership once the cursor crosses the HWND.
     pub drag_out_pending: Option<DragPayload>,
+    /// Mouse-down candidate retained until the pointer crosses the drag threshold.
+    pub drag_candidate: Option<DragCandidate>,
     pub palette: Option<crate::ui::palette::PaletteState>,
     /// Settings as they were when the Options dialog opened ("Revert").
     pub options_snapshot: Option<Settings>,
@@ -229,6 +244,8 @@ pub struct App {
     pub compress_ui: Option<crate::ui::compressdlg::CompressUi>,
     /// Fonts must be reinstalled (text rendering option changed).
     pub fonts_dirty: bool,
+    /// True only when one of MyExplorer's editable text controls owns focus.
+    pub text_input_focused: bool,
 }
 
 static NEXT_REQ: AtomicU64 = AtomicU64::new(1);
@@ -238,6 +255,10 @@ fn next_req() -> u64 {
 
 static NEXT_PROPS: AtomicU64 = AtomicU64::new(1);
 static NEXT_DISK_SCAN: AtomicU64 = AtomicU64::new(1);
+
+fn clipboard_sequence_matches(cached: Option<u32>, current: Option<u32>) -> bool {
+    cached.is_none() || cached == current
+}
 
 impl App {
     pub fn new(ctx: &egui::Context, start: Option<PathBuf>, s: Settings) -> App {
@@ -294,6 +315,7 @@ impl App {
             first_frame_done: false,
             drop_hover_target: None,
             drag_out_pending: None,
+            drag_candidate: None,
             palette: None,
             options_snapshot: None,
             options_tab: crate::settings::OptCat::General,
@@ -301,6 +323,7 @@ impl App {
             restarting: false,
             compress_ui: None,
             fonts_dirty: false,
+            text_input_focused: false,
         };
         app.apply_theme(ctx);
         crate::startup::log("App::new: base application state and theme initialized");
@@ -436,7 +459,7 @@ impl App {
         crate::fs::ops::set_options(s.copy_options());
         crate::search::set_options(s.search_use_index, s.search_system_dirs);
         if s.theme != old.theme || s.accent != old.accent || s.ui_scale != old.ui_scale
-            || s.material != old.material || s.corner_style != old.corner_style {
+            || s.material != old.material || s.transparency_percent != old.transparency_percent || s.corner_style != old.corner_style {
             self.force_theme_refresh();
         }
         if s.text_rendering != old.text_rendering || s.font_family != old.font_family {
@@ -494,46 +517,13 @@ impl App {
         }
         let dark = self.is_dark(ctx);
         let seed = theme::seed_color(self.s.accent);
-        if self.theme_key == Some((dark, seed, self.s.material, self.s.corner_style)) {
+        if self.theme_key == Some((dark, seed, self.s.material, self.s.transparency_percent, self.s.corner_style)) {
             return;
         }
-        self.theme_key = Some((dark, seed, self.s.material, self.s.corner_style));
+        self.s.transparency_percent = crate::material::clamp_transparency(self.s.transparency_percent);
+        self.theme_key = Some((dark, seed, self.s.material, self.s.transparency_percent, self.s.corner_style));
         self.pal = theme::palette(seed, dark);
-        match self.s.material {
-            MaterialMode::Solid => {
-                let opaque = |c: egui::Color32| egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 255);
-                self.pal.bg = opaque(self.pal.bg);
-                self.pal.card = opaque(self.pal.card);
-                self.pal.surface = opaque(self.pal.surface);
-                self.pal.surface_lowest = opaque(self.pal.surface_lowest);
-                self.pal.surface_low = opaque(self.pal.surface_low);
-                self.pal.surface_container = opaque(self.pal.surface_container);
-                self.pal.surface_high = opaque(self.pal.surface_high);
-                self.pal.surface_highest = opaque(self.pal.surface_highest);
-                self.pal.primary_container = opaque(self.pal.primary_container);
-                self.pal.secondary_container = opaque(self.pal.secondary_container);
-                self.pal.outline_variant = opaque(self.pal.outline_variant);
-            }
-            MaterialMode::Glass | MaterialMode::Acrylic => {
-                let alpha = match self.s.material {
-                    MaterialMode::Glass => 172,
-                    MaterialMode::Acrylic => 144,
-                    MaterialMode::Solid => 255,
-                };
-                let tint = |c: egui::Color32| egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha);
-                self.pal.bg = tint(self.pal.bg);
-                self.pal.card = tint(self.pal.card);
-                self.pal.surface = tint(self.pal.surface);
-                self.pal.surface_lowest = tint(self.pal.surface_lowest);
-                self.pal.surface_low = tint(self.pal.surface_low);
-                self.pal.surface_container = tint(self.pal.surface_container);
-                self.pal.surface_high = tint(self.pal.surface_high);
-                self.pal.surface_highest = tint(self.pal.surface_highest);
-                self.pal.primary_container = tint(self.pal.primary_container);
-                self.pal.secondary_container = tint(self.pal.secondary_container);
-                self.pal.outline_variant = tint(self.pal.outline_variant);
-            }
-        }
+        crate::material::apply_palette(&mut self.pal, self.s.material, self.s.transparency_percent);
         theme::apply(ctx, &self.pal, self.s.corner_style);
         ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
         theme::apply(ctx, &self.pal, self.s.corner_style);
@@ -1438,10 +1428,15 @@ impl App {
                 if paths.is_empty() || matches!(self.tab().loc, Location::RecycleBin) {
                     return;
                 }
-                if !in_archive {
-                    crate::platform::set_clipboard_files(&paths, cut);
+                if !in_archive && !crate::platform::set_clipboard_files(&paths, cut) {
+                    crate::startup::log("CF_HDROP clipboard write failed; keeping an in-process fallback");
                 }
-                self.clip = Some(Clip { paths, cut });
+                // Capture the current sequence even if OpenClipboard was busy
+                // and the OS write failed. If another application later replaces
+                // the clipboard, its sequence changes and the external CF_HDROP
+                // is preferred over this cached fallback.
+                let sequence = crate::platform::clipboard_sequence_number();
+                self.clip = Some(Clip { paths, cut, sequence });
             }
             Cmd::Paste => {
                 if let Some(dir) = self.tab().loc.target_dir().map(Path::to_path_buf) {
@@ -1976,17 +1971,24 @@ impl App {
     }
 
     fn paste_into(&mut self, dir: PathBuf) {
-        let internal_virtual = self
-            .clip
-            .as_ref()
+        // Prefer MyExplorer's cached selection only while it still represents
+        // the current OS clipboard. This prevents Ctrl+V from pasting stale
+        // paths after the user copied something in another application.
+        let current_sequence = crate::platform::clipboard_sequence_number();
+        let local_clip = self.clip.as_ref().filter(|clip| {
+            clip.paths.iter().any(|path| crate::archive::split_virtual(path).is_some())
+                || clipboard_sequence_matches(clip.sequence, current_sequence)
+        });
+        let internal_virtual = local_clip
             .is_some_and(|c| c.paths.iter().any(|p| crate::archive::split_virtual(p).is_some()));
         let system = if internal_virtual { None } else { crate::platform::get_clipboard_files() };
-        let (paths, cut) = match system {
-            Some((p, cut)) if !p.is_empty() => (p, cut),
-            _ => match &self.clip {
-                Some(c) => (c.paths.clone(), c.cut),
-                None => return,
-            },
+        let (paths, cut) = if let Some(clip) = local_clip {
+            (clip.paths.clone(), clip.cut)
+        } else {
+            match system {
+                Some((paths, cut)) if !paths.is_empty() => (paths, cut),
+                _ => return,
+            }
         };
         if cut {
             ops::start(Op::Move { srcs: paths, dest: dir });
@@ -2090,10 +2092,54 @@ impl App {
     }
 
     // -----------------------------------------------------------------------
+    // File drag source
+
+    /// Promote a pressed file row to a persistent in-app drag once it moves
+    /// beyond four points. This is independent of egui's transient
+    /// `Response::drag_started_by` event, which may be missed when a pointer
+    /// leaves an undecorated native viewport.
+    pub fn advance_file_drag(&mut self, ctx: &egui::Context) {
+        let Some(candidate) = self.drag_candidate.clone() else { return };
+        let (egui_down, pointer, escape) = ctx.input(|i| (
+            i.pointer.button_down(egui::PointerButton::Primary),
+            i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
+            i.key_pressed(Key::Escape),
+        ));
+        // Windows may stop delivering egui pointer-button state after the
+        // pointer crosses the undecorated HWND. Keep the native key state as
+        // the source of truth for external drag promotion, with egui as the
+        // non-Windows/in-window fallback.
+        let down = egui_down || (crate::platform::has_native_drag() && crate::platform::primary_button_down());
+        if !down || escape {
+            self.drag_candidate = None;
+            return;
+        }
+        let distance = crate::platform::cursor_distance_from_client(candidate.start, ctx.pixels_per_point())
+            .or_else(|| pointer.map(|pos| pos.distance(candidate.start)))
+            .unwrap_or(0.0);
+        if distance <= 4.0 {
+            return;
+        }
+        if candidate.select_source_on_start {
+            if let Some(ti) = self.tabs.iter().position(|tab| tab.id == candidate.tab_id) {
+                self.tabs[ti].select_only(candidate.source_index);
+                self.active = ti;
+                self.update_preview();
+            }
+        }
+        self.drag_out_pending = Some(candidate.payload.clone());
+        egui::DragAndDrop::set_payload(ctx, candidate.payload);
+        self.drag_candidate = None;
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        ctx.request_repaint();
+    }
+
+
+    // -----------------------------------------------------------------------
     // Keyboard
 
     pub fn handle_keys(&mut self, ctx: &egui::Context) {
-        let text_focus = ctx.egui_wants_keyboard_input();
+        let text_focus = self.text_input_focused;
         let modal = self.dialog.is_some() || self.conflict.is_some();
         let sc = |m: Modifiers, k: Key| KeyboardShortcut::new(m, k);
         let consume = |s: KeyboardShortcut| {
@@ -2273,6 +2319,7 @@ impl App {
             self.cmds.push(Cmd::Rename);
         }
         if consume(sc(none, Key::Escape)) {
+            self.drag_candidate = None;
             self.drag_out_pending = None;
             egui::DragAndDrop::clear_payload(ctx);
             self.tab_mut().clear_selection();
@@ -2447,4 +2494,25 @@ fn list_trash(tab: u64, req: u64) {
             }
         })
         .ok();
+}
+
+#[cfg(test)]
+mod clipboard_sequence_tests {
+    use super::clipboard_sequence_matches;
+
+    #[test]
+    fn local_clipboard_is_used_while_os_clipboard_sequence_is_unchanged() {
+        assert!(clipboard_sequence_matches(Some(12), Some(12)));
+    }
+
+    #[test]
+    fn external_clipboard_replacement_invalidates_cached_file_paths() {
+        assert!(!clipboard_sequence_matches(Some(12), Some(13)));
+        assert!(!clipboard_sequence_matches(Some(12), None));
+    }
+
+    #[test]
+    fn platforms_without_a_sequence_number_keep_the_in_process_clipboard() {
+        assert!(clipboard_sequence_matches(None, None));
+    }
 }

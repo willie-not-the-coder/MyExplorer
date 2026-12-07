@@ -34,7 +34,8 @@ pub fn pal() -> Palette {
 
 /// Round icon button with a state layer.
 pub fn icon_button(ui: &mut Ui, icon: Icon, tooltip: &str, enabled: bool) -> Response {
-    icon_button_sized(ui, icon, 36.0, 20.0, tooltip, enabled, false)
+    let size = ui.max_rect().height().min(36.0).max(24.0);
+    icon_button_sized(ui, icon, size, size * (20.0 / 36.0), tooltip, enabled, false)
 }
 
 pub fn icon_button_sized(
@@ -125,7 +126,7 @@ pub fn pill_button(
     if chevron {
         w += 18.0;
     }
-    let h = 36.0;
+    let h = ui.max_rect().height().min(36.0).max(26.0);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), sense);
     if ui.is_rect_visible(rect) {

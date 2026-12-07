@@ -693,9 +693,23 @@ fn appearance(app: &mut App, ui: &mut Ui) {
             note(ui, t("Default follows the installed Windows version: rounded corners on Windows 11 and square corners on Windows 10."));
             segmented(
                 ui, t("Transparency"), &mut app.s.material,
-                &[(MaterialMode::Solid, t("Solid")), (MaterialMode::Glass, t("Glass")), (MaterialMode::Acrylic, t("Acrylic"))],
+                &[
+                    (MaterialMode::Solid, t("Solid")),
+                    (MaterialMode::Color, t("Color")),
+                    (MaterialMode::Glass, t("Glass")),
+                    (MaterialMode::Acrylic, t("Acrylic")),
+                ],
             );
-            note(ui, t("Glass and Acrylic apply to the MyExplorer window only. Windows version and compositor support affect the final appearance."));
+            ui.add_space(6.0);
+            ui.add_enabled_ui(app.s.material != MaterialMode::Solid, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(t("Manual transparency"));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(egui::Slider::new(&mut app.s.transparency_percent, 0..=50).suffix("%").show_value(true));
+                    });
+                });
+            });
+            note(ui, t("Manual transparency is limited to 50%. The material covers the title bar, address bar, command bar, navigation sidebar, side pane and content surfaces. Windows compositor support affects blur quality."));
         }
         _ => {
             use crate::settings::FontFamilyChoice;

@@ -453,6 +453,14 @@ fn handle_item(app: &mut App, ui: &Ui, resp: &Response, idx: u32, o: &Opts) {
             i.pointer.interact_pos(),
         )
     });
+    if primary_pressed && resp.hovered() {
+        app.text_input_focused = false;
+        ui.ctx().memory_mut(|memory| {
+            if let Some(focused) = memory.focused() {
+                memory.surrender_focus(focused);
+            }
+        });
+    }
     if can_rename && primary_pressed && resp.hovered() {
         if let Some(pos) = pointer_pos {
             app.tabs[ti].rename_press = Some((path.clone(), pos, Instant::now()));
@@ -526,16 +534,46 @@ fn handle_item(app: &mut App, ui: &Ui, resp: &Response, idx: u32, o: &Opts) {
         app.tabs[ti].select_only(idx);
         app.update_preview();
     }
-    if resp.drag_started_by(egui::PointerButton::Primary) && !matches!(app.tabs[ti].loc, Location::RecycleBin) {
+    if primary_pressed
+        && resp.hovered()
+        && !matches!(app.tabs[ti].loc, Location::RecycleBin | Location::ThisPc | Location::Archive { .. })
+        && !app.tabs[ti].entries[idx as usize].is_virtual()
+    {
+        if let Some(start) = pointer_pos.or_else(|| ui.ctx().pointer_latest_pos()) {
+            let selected = app.tabs[ti].is_selected(idx);
+            let paths = if selected {
+                app.tabs[ti].selected_paths()
+            } else {
+                vec![path.clone()]
+            };
+            if !paths.is_empty() {
+                app.drag_candidate = Some(crate::app::DragCandidate {
+                    start,
+                    tab_id: app.tabs[ti].id,
+                    source_index: idx,
+                    select_source_on_start: !selected,
+                    payload: DragPayload { paths },
+                });
+            }
+        }
+    }
+    if resp.drag_started_by(egui::PointerButton::Primary)
+        && app.drag_candidate.is_none()
+        && !matches!(app.tabs[ti].loc, Location::RecycleBin | Location::ThisPc | Location::Archive { .. })
+        && !app.tabs[ti].entries[idx as usize].is_virtual()
+    {
         if !app.tabs[ti].is_selected(idx) {
             app.tabs[ti].select_only(idx);
         }
         let payload = DragPayload { paths: app.tabs[ti].selected_paths() };
-        app.drag_out_pending = Some(payload.clone());
-        egui::DragAndDrop::set_payload(ui.ctx(), payload);
+        if !payload.paths.is_empty() {
+            app.drag_out_pending = Some(payload.clone());
+            egui::DragAndDrop::set_payload(ui.ctx(), payload);
+        }
     }
     // Drop target: folders receive into themselves, files into the current folder.
     if let Some(payload) = resp.dnd_release_payload::<DragPayload>() {
+        app.drag_candidate = None;
         app.drag_out_pending = None;
         let dest = if is_dir {
             Some(path.clone())
@@ -601,6 +639,12 @@ fn background(app: &mut App, ui: &Ui, bg: &Response, geo: &Geo, n: usize) {
     let origin = geo.origin();
     let mods = ui.input(|i| i.modifiers);
     if bg.clicked() || bg.secondary_clicked() {
+        app.text_input_focused = false;
+        ui.ctx().memory_mut(|memory| {
+            if let Some(focused) = memory.focused() {
+                memory.surrender_focus(focused);
+            }
+        });
         if app.tabs[ti].rename.is_some() {
             app.cmds.push(Cmd::CommitRename);
         }
@@ -659,6 +703,7 @@ fn background(app: &mut App, ui: &Ui, bg: &Response, geo: &Geo, n: usize) {
         app.update_preview();
     }
     if let Some(payload) = bg.dnd_release_payload::<DragPayload>() {
+        app.drag_candidate = None;
         app.drag_out_pending = None;
         if let Some(dest) = app.tabs[ti].loc.target_dir().map(Path::to_path_buf) {
             let copy = should_copy_on_drop(&payload.paths, &dest, mods);
@@ -702,6 +747,7 @@ fn rename_editor(app: &mut App, ui: &mut Ui, rect: Rect, multiline: bool) {
             .desired_width(rect.width()),
     );
     ui.painter().rect_stroke(rect, widgets::ui_radius(4), Stroke::new(1.5, p.primary), StrokeKind::Outside);
+    if resp.has_focus() { app.text_input_focused = true; }
     let r = app.tabs[ti].rename.as_mut().unwrap();
     if r.init {
         r.init = false;

@@ -20,8 +20,8 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-    RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::CF_HDROP;
@@ -287,6 +287,12 @@ pub fn set_clipboard_files(paths: &[PathBuf], cut: bool) -> bool {
 
 pub fn clipboard_has_files() -> bool {
     unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() }
+}
+
+/// Stable sequence number for detecting external clipboard replacements.
+pub fn clipboard_sequence_number() -> Option<u32> {
+    let sequence = unsafe { GetClipboardSequenceNumber() };
+    (sequence != 0).then_some(sequence)
 }
 
 pub fn get_clipboard_files() -> Option<(Vec<PathBuf>, bool)> {
@@ -629,6 +635,7 @@ struct WindowCompositionAttributeData {
 /// COM DLL into the stock Windows shell.
 pub fn apply_window_appearance(
     material: crate::settings::MaterialMode,
+    transparency_percent: u8,
     corners: crate::settings::CornerStyle,
     dark: bool,
 ) {
@@ -637,51 +644,43 @@ pub fn apply_window_appearance(
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
     };
     let raw = MAIN_HWND.load(Ordering::Relaxed);
-    if raw == 0 {
-        return;
-    }
+    if raw == 0 { return; }
     let hwnd = HWND(raw as *mut core::ffi::c_void);
     unsafe {
         let dark_value: i32 = if dark { 1 } else { 0 };
-        let backdrop_type: i32 = match material {
-            crate::settings::MaterialMode::Solid => 1,
-            crate::settings::MaterialMode::Glass => 2,
-            crate::settings::MaterialMode::Acrylic => 3,
-        };
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             &dark_value as *const _ as *const core::ffi::c_void,
             std::mem::size_of_val(&dark_value) as u32,
         );
+
+        // DWMSBT_NONE=1; DWMSBT_TRANSIENTWINDOW=3 (Desktop Acrylic).
+        // Glass uses the full-client blur-behind AccentPolicy instead of
+        // DWMSBT_MAINWINDOW, because MAINWINDOW is opaque Mica.
+        let backdrop_type: i32 = if material == crate::settings::MaterialMode::Acrylic { 3 } else { 1 };
         let backdrop_result = DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
             &backdrop_type as *const _ as *const core::ffi::c_void,
             std::mem::size_of_val(&backdrop_type) as u32,
         );
-        // Windows 11 22H2+ draws Mica/Acrylic behind the full top-level HWND.
-        // Do not layer the undocumented accent blur over a successful DWM
-        // backdrop: that second compositor effect can make the client panels
-        // appear solid. Accent Policy is used only as an older-Windows fallback.
-        let (state, alpha, rgb) = if backdrop_result.is_ok() {
-            (0, 0, 0x000000u32) // also clears any stale legacy accent state
-        } else {
-            match material {
-                crate::settings::MaterialMode::Solid => (0, 0, 0x000000u32),
-                crate::settings::MaterialMode::Glass => (
-                    3,
-                    if dark { 112 } else { 176 },
-                    if dark { 0x000000u32 } else { 0xFFFFFFu32 },
-                ),
-                crate::settings::MaterialMode::Acrylic => (
-                    4,
-                    if dark { 104 } else { 160 },
-                    if dark { 0x000000u32 } else { 0xFFFFFFu32 },
-                ),
-            }
+
+        let transparency = crate::material::clamp_transparency(transparency_percent) as u32;
+        let alpha = (((100 - transparency) * 255 + 50) / 100).clamp(128, 255);
+        let rgb = if dark { 0x000000u32 } else { 0xFFFFFFu32 };
+        let (state, effective_alpha) = match material {
+            crate::settings::MaterialMode::Solid => (0, 0),
+            crate::settings::MaterialMode::Color => (1, alpha),
+            crate::settings::MaterialMode::Glass => (3, alpha),
+            crate::settings::MaterialMode::Acrylic if backdrop_result.is_ok() => (0, 0),
+            crate::settings::MaterialMode::Acrylic => (4, alpha),
         };
-        let color = (alpha << 24) | ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
+        // COLORREF in AccentPolicy is stored as AABBGGRR.
+        let color = (effective_alpha << 24)
+            | ((rgb & 0xFF) << 16)
+            | (rgb & 0xFF00)
+            | ((rgb >> 16) & 0xFF);
         let mut policy = AccentPolicy {
             accent_state: state,
             accent_flags: if state == 0 { 0 } else { 2 },
@@ -693,8 +692,7 @@ pub fn apply_window_appearance(
             data: &mut policy as *mut _ as *mut core::ffi::c_void,
             size: std::mem::size_of::<AccentPolicy>(),
         };
-        // This API is exported by user32.dll but has no import-library entry.
-        // Resolve it dynamically so MinGW/MSVC linkers do not fail at link time.
+        // This user32 entry point has no stable import-library entry; resolve it dynamically.
         if let Ok(module) = windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR(
             HSTRING::from("user32.dll").as_ptr(),
         )) {
@@ -1097,6 +1095,33 @@ pub fn primary_button_down() -> bool {
     unsafe { GetAsyncKeyState(0x01) < 0 }
 }
 
+/// Distance from a stored egui client-space position to the current global
+/// mouse cursor. Unlike egui's latest pointer event, this remains current after
+/// WM_MOUSELEAVE while the user is still holding the left button.
+pub fn cursor_distance_from_client(start: egui::Pos2, pixels_per_point: f32) -> Option<f32> {
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let raw_hwnd = MAIN_HWND.load(Ordering::Relaxed);
+    if raw_hwnd == 0 {
+        return None;
+    }
+    let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+    unsafe {
+        let mut origin = POINT { x: 0, y: 0 };
+        let mut cursor = POINT::default();
+        if !ClientToScreen(hwnd, &mut origin).as_bool() || GetCursorPos(&mut cursor).is_err() {
+            return None;
+        }
+        let scale = pixels_per_point.max(0.1);
+        let current = egui::pos2(
+            (cursor.x - origin.x) as f32 / scale,
+            (cursor.y - origin.y) as f32 / scale,
+        );
+        Some(current.distance(start))
+    }
+}
+
 pub fn should_start_native_drag() -> bool {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
@@ -1127,219 +1152,88 @@ pub fn should_start_native_drag() -> bool {
 /// windows accept the files. Blocks until the drop; returns true if the
 /// target accepted it.
 pub fn start_native_drag(paths: &[PathBuf]) -> bool {
-    use std::sync::atomic::AtomicU32;
-    use windows::core::{GUID, HRESULT, IUnknown_Vtbl, Interface, BOOL};
-    use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP};
-    use windows::Win32::System::Com::IDataObject;
-    use windows::Win32::System::Ole::{
-        IDropSource, IDropSource_Vtbl, OleInitialize, OleUninitialize, DROPEFFECT,
-        DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
-    };
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{CoTaskMemFree, IDataObject};
+    use windows::Win32::System::Ole::{OleInitialize, OleUninitialize, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHCreateDataObject, SHDoDragDrop};
-    use windows::Win32::UI::WindowsAndMessaging::{LoadCursorW, SetCursor, IDC_HAND, IDC_NO};
+    use windows::Win32::UI::Shell::{
+        BHID_DataObject, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHParseDisplayName,
+    };
 
-    #[repr(C)]
-    struct ShellDropSource {
-        vtable: *const IDropSource_Vtbl,
-        ref_count: AtomicU32,
-    }
-
-    #[repr(C)]
-    struct ShellDropSourceVtbl {
-        base__: IUnknown_Vtbl,
-        query_continue_drag: usize,
-        give_feedback: unsafe extern "system" fn(*mut core::ffi::c_void, DROPEFFECT) -> HRESULT,
-    }
-
-    const _: () = assert!(
-        std::mem::size_of::<ShellDropSourceVtbl>() == std::mem::size_of::<IDropSource_Vtbl>()
-    );
-
-    unsafe extern "system" fn shell_drop_source_query_interface(
-        this: *mut core::ffi::c_void,
-        iid: *const GUID,
-        out: *mut *mut core::ffi::c_void,
-    ) -> HRESULT {
-        if out.is_null() {
-            return windows::Win32::Foundation::E_POINTER;
-        }
-        unsafe {
-            if iid.is_null() {
-                *out = std::ptr::null_mut();
-                return windows::Win32::Foundation::E_INVALIDARG;
-            }
-            let target = &*iid;
-            if *target == IDropSource::IID || *target == windows::core::IUnknown::IID {
-                *out = this;
-                shell_drop_source_add_ref(this);
-                windows::Win32::Foundation::S_OK
-            } else {
-                *out = std::ptr::null_mut();
-                windows::Win32::Foundation::E_NOINTERFACE
-            }
-        }
-    }
-
-    unsafe extern "system" fn shell_drop_source_add_ref(this: *mut core::ffi::c_void) -> u32 {
-        unsafe {
-            let obj = &*(this as *const ShellDropSource);
-            obj.ref_count.fetch_add(1, Ordering::Relaxed) + 1
-        }
-    }
-
-    unsafe extern "system" fn shell_drop_source_release(this: *mut core::ffi::c_void) -> u32 {
-        unsafe {
-            let obj = &*(this as *const ShellDropSource);
-            let prev = obj.ref_count.fetch_sub(1, Ordering::AcqRel);
-            if prev == 1 {
-                let _ = Box::from_raw(this as *mut ShellDropSource);
-                0
-            } else {
-                prev - 1
-            }
-        }
-    }
-
-    unsafe extern "system" fn shell_drop_source_query_continue_drag(
-        _this: *mut core::ffi::c_void,
-        fescapepressed: BOOL,
-        grfkeystate: u32,
-    ) -> HRESULT {
-        if fescapepressed.as_bool() {
-            return DRAGDROP_S_CANCEL;
-        }
-        // Left mouse button (MK_LBUTTON = 0x0001) released -> complete drop.
-        if (grfkeystate & 0x0001) == 0 {
-            return DRAGDROP_S_DROP;
-        }
-        windows::Win32::Foundation::S_OK
-    }
-
-    unsafe extern "system" fn shell_drop_source_give_feedback(
-        _this: *mut core::ffi::c_void,
-        dweffect: DROPEFFECT,
-    ) -> HRESULT {
-        // Explorer-style pointer feedback: a hand while a target accepts the
-        // data, and the prohibited symbol while the target rejects the drop.
-        let valid = DROPEFFECT_COPY.0 | DROPEFFECT_MOVE.0 | DROPEFFECT_LINK.0;
-        let cursor_id = if dweffect.0 & valid != 0 { IDC_HAND } else { IDC_NO };
-        unsafe { let _ = SetCursor(LoadCursorW(None, cursor_id).ok()); }
-        windows::Win32::Foundation::S_OK
-    }
-
-    static DROP_SOURCE_VTABLE: std::sync::OnceLock<ShellDropSourceVtbl> =
-        std::sync::OnceLock::new();
-    let drop_source_vtable = DROP_SOURCE_VTABLE.get_or_init(|| ShellDropSourceVtbl {
-        base__: IUnknown_Vtbl {
-            QueryInterface: shell_drop_source_query_interface,
-            AddRef: shell_drop_source_add_ref,
-            Release: shell_drop_source_release,
-        },
-        query_continue_drag: shell_drop_source_query_continue_drag as *const () as usize,
-        give_feedback: shell_drop_source_give_feedback,
-    });
+    if paths.is_empty() { return false; }
+    let raw = MAIN_HWND.load(Ordering::Relaxed);
+    if raw == 0 { return false; }
+    let owner = HWND(raw as *mut core::ffi::c_void);
 
     unsafe {
-        if OleInitialize(None).is_err() {
-            return false;
-        }
+        if OleInitialize(None).is_err() { return false; }
         struct OleGuard;
         impl Drop for OleGuard {
-            fn drop(&mut self) {
-                unsafe { OleUninitialize() };
-            }
+            fn drop(&mut self) { unsafe { OleUninitialize() }; }
         }
         let _ole_guard = OleGuard;
 
-        let pidls: Vec<*mut ITEMIDLIST> = paths
-            .iter()
-            .filter_map(|p| {
-                std::fs::canonicalize(p)
-                    .ok()
-                    .or_else(|| Some(p.clone()))
-                    .map(|canon| ILCreateFromPathW(&HSTRING::from(canon.as_os_str())))
-            })
-            .filter(|p| !p.is_null())
-            .collect();
-        if pidls.is_empty() {
+        // Resolve filesystem paths to PIDLs and ask the Shell to build its own
+        // canonical IDataObject through BHID_DataObject. This is the same
+        // transfer path used by Windows Shell item arrays and avoids a custom
+        // hand-written IDropSource vtable or a partial CF_HDROP-only object.
+        let mut pidls: Vec<*const ITEMIDLIST> = Vec::with_capacity(paths.len());
+        let mut allocated: Vec<*mut ITEMIDLIST> = Vec::with_capacity(paths.len());
+        for path in paths {
+            let wide = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<_>>();
+            let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+            if SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut pidl, 0, None).is_ok() && !pidl.is_null() {
+                pidls.push(pidl as *const ITEMIDLIST);
+                allocated.push(pidl);
+            }
+        }
+        if pidls.len() != paths.len() {
+            crate::startup::log(format!("Shell drag could resolve only {} of {} source paths", pidls.len(), paths.len()));
+            for pidl in allocated {
+                CoTaskMemFree(Some(pidl as *const core::ffi::c_void));
+            }
             return false;
         }
-        struct PidlGuard(Vec<*mut ITEMIDLIST>);
-        impl Drop for PidlGuard {
-            fn drop(&mut self) {
-                for pidl in self.0.drain(..) {
-                    unsafe { ILFree(Some(pidl as *const ITEMIDLIST)) };
-                }
-            }
+        if pidls.is_empty() { return false; }
+        let array_result = SHCreateShellItemArrayFromIDLists(&pidls);
+        for pidl in allocated {
+            CoTaskMemFree(Some(pidl as *const core::ffi::c_void));
         }
-        let pidls = PidlGuard(pidls);
-
-        let consts: Vec<*const ITEMIDLIST> = pidls.0.iter().map(|p| *p as *const ITEMIDLIST).collect();
-        let data: windows::core::Result<IDataObject> =
-            SHCreateDataObject(None, Some(&consts), None::<&IDataObject>);
-        let drop_ptr = Box::into_raw(Box::new(ShellDropSource {
-            vtable: drop_source_vtable as *const ShellDropSourceVtbl as *const IDropSource_Vtbl,
-            ref_count: AtomicU32::new(1),
-        }));
-        let drop_source: IDropSource = IDropSource::from_raw(drop_ptr as *mut core::ffi::c_void);
-        let hwnd = MAIN_HWND.load(Ordering::Relaxed);
-        let owner = (hwnd != 0).then_some(HWND(hwnd as *mut core::ffi::c_void));
-
-        let allowed_effects = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
-        let accepted = match data {
-            Ok(d) => {
-                // Ensure cursor position is initialized before the modal Shell OLE loop.
-                let mut pt = POINT::default();
-                let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
-                // Release egui's mouse capture so the Shell can deliver the
-                // gesture to Desktop, Explorer, browsers and other drop targets.
-                let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-                // The Shell helper supplies a generic drag image when the HWND
-                // cannot provide DI_GETDRAGIMAGE and runs the standard OLE loop.
-                match SHDoDragDrop(owner, &d, Some(&drop_source), allowed_effects) {
-                    Ok(effect) => {
-                        let dropped = effect.0 != 0;
-                        // A copy leaves the source untouched. For an unoptimized
-                        // move, the target reports DROPEFFECT_MOVE and expects
-                        // the source to remove originals. Optimized Shell moves
-                        // have already removed them; these best-effort cleanups
-                        // then encounter NotFound, which is harmless.
-                        if dropped && (effect.0 & DROPEFFECT_MOVE.0) != 0 {
-                            for path in paths {
-                                let result = match std::fs::symlink_metadata(path) {
-                                    Ok(metadata) if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() => {
-                                        std::fs::remove_dir_all(path)
-                                    }
-                                    Ok(_) => std::fs::remove_file(path),
-                                    Err(error) => Err(error),
-                                };
-                                if let Err(error) = result {
-                                    if error.kind() != std::io::ErrorKind::NotFound {
-                                        crate::startup::log(format!(
-                                            "OLE move cleanup failed for {}: {error}",
-                                            path.display()
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                        dropped
-                    }
-                    Err(error) => {
-                        crate::startup::log(format!("Shell OLE drag failed: {error}"));
-                        false
-                    }
-                }
-            }
+        let array = match array_result {
+            Ok(array) => array,
             Err(error) => {
-                crate::startup::log(format!("Shell IDataObject creation failed: {error}"));
-                false
+                crate::startup::log(format!("Shell drag item-array creation failed: {error}"));
+                return false;
+            }
+        };
+        let data: IDataObject = match array.BindToHandler(None, &BHID_DataObject) {
+            Ok(data) => data,
+            Err(error) => {
+                crate::startup::log(format!("Shell drag IDataObject binding failed: {error}"));
+                return false;
             }
         };
 
-        drop(drop_source);
-        accepted
+        // Release egui's mouse capture before handing the pointer to OLE. The
+        // Shell supplies the standard file drag image and hand/copy/move
+        // feedback, and uses the current modifier keys to choose the effect.
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+        let allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+        match SHDoDragDrop(Some(owner), &data, None, allowed) {
+            Ok(effect) => {
+                let accepted = effect.0 & allowed.0 != 0;
+                crate::startup::log(format!(
+                    "Shell drag finished: effect=0x{:X}, accepted={}, items={}",
+                    effect.0, accepted, paths.len()
+                ));
+                accepted
+            }
+            Err(error) => {
+                crate::startup::log(format!("Shell SHDoDragDrop failed: {error}"));
+                false
+            }
+        }
     }
 }
 

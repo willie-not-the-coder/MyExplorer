@@ -13,7 +13,7 @@ use egui::text::{CCursor, CCursorRange};
 use egui::{pos2, vec2, Align2, Color32, Id, Rect, Sense, Stroke, StrokeKind, TextEdit, Ui};
 use std::path::{Component, PathBuf};
 
-pub const ADDRESS_HEIGHT: f32 = 44.0;
+pub const ADDRESS_HEIGHT: f32 = 39.6;
 /// Command toolbar shares the navigation row's height and vertical insets.
 pub const COMMAND_HEIGHT: f32 = ADDRESS_HEIGHT;
 
@@ -26,7 +26,7 @@ pub fn address_row(app: &mut App, ui: &mut Ui) {
         let t = &app.tabs[ti];
         (!t.back.is_empty(), !t.forward.is_empty(), t.loc.parent().is_some())
     };
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(10.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(10.0, 3.6))).layout(egui::Layout::left_to_right(egui::Align::Center)));
     let ui = &mut child;
     ui.spacing_mut().item_spacing.x = 2.0;
     if widgets::icon_button(ui, icons::ICON_ARROW_BACK, &format!("{} (Alt+←)", t("Back")), can_back).clicked() {
@@ -48,13 +48,13 @@ pub fn address_row(app: &mut App, ui: &mut Ui) {
     // The breadcrumb bar takes the whole row; search lives in the Ctrl+F find
     // bar and the Ctrl+K quick-search palette (button on the right).
     let bar = Rect::from_min_max(
-        pos2(avail.min.x, avail.center().y - 18.0),
-        pos2(avail.max.x - 46.0, avail.center().y + 18.0),
+        pos2(avail.min.x, avail.center().y - 16.2),
+        pos2(avail.max.x - 46.0, avail.center().y + 16.2),
     );
     breadcrumb_bar(app, ui, bar);
-    let btn = Rect::from_center_size(pos2(avail.max.x - 18.0, avail.center().y), vec2(36.0, 36.0));
+    let btn = Rect::from_center_size(pos2(avail.max.x - 18.0, avail.center().y), vec2(32.4, 32.4));
     let r = ui.put(btn, |ui: &mut Ui| {
-        widgets::icon_button_sized(ui, icons::ICON_SEARCH, 36.0, 20.0, &format!("{} (Ctrl+K)", t("Quick search")), true, app.palette.is_some())
+        widgets::icon_button_sized(ui, icons::ICON_SEARCH, 32.4, 18.0, &format!("{} (Ctrl+K)", t("Quick search")), true, app.palette.is_some())
     });
     if r.clicked() {
         if app.palette.is_some() {
@@ -320,7 +320,7 @@ fn address_editor(app: &mut App, ui: &mut Ui, bar: Rect) {
     let ti = app.active;
     let id = Id::new(("address-edit", app.tabs[ti].id));
     let mut text = app.tabs[ti].address_edit.clone().unwrap_or_default();
-    let inner = bar.shrink2(vec2(16.0, 6.0));
+    let inner = bar.shrink2(vec2(16.0, 5.4));
     let resp = ui.put(
         inner,
         TextEdit::singleline(&mut text)
@@ -331,6 +331,7 @@ fn address_editor(app: &mut App, ui: &mut Ui, bar: Rect) {
             .horizontal_align(egui::Align::Min).vertical_align(egui::Align::Center)
             .desired_width(inner.width()),
     );
+    if resp.has_focus() { app.text_input_focused = true; }
     let mut pasted_address = None;
     resp.context_menu(|ui| address_context_menu(ui, &text, &mut pasted_address));
     if let Some(result) = pasted_address.take() {
@@ -497,7 +498,7 @@ pub fn command_bar(app: &mut App, ui: &mut Ui) {
     ui.painter().hline(rect.x_range(), rect.max.y - 0.5, Stroke::new(1.0, p.outline_variant.gamma_multiply(0.5)));
     let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(vec2(10.0, 4.0)))
+            .max_rect(rect.shrink2(vec2(10.0, 3.6)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     let ui = &mut child;
@@ -506,7 +507,7 @@ pub fn command_bar(app: &mut App, ui: &mut Ui) {
     let has_sel = app.tab().sel_count > 0;
     let single = app.tab().sel_count == 1;
     let can_paste = loc.target_dir().is_some() && (app.clip.is_some() || app.clipboard_has_files);
-    let h = 36.0;
+    let h = 32.4;
 
     if matches!(loc, Location::RecycleBin) {
         let empty = app.tab().entries.is_empty();
@@ -616,13 +617,13 @@ pub fn command_bar(app: &mut App, ui: &mut Ui) {
 
     // Right side: details / preview pane toggles.
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let r = widgets::icon_button_sized(ui, icons::ICON_VERTICAL_SPLIT, 36.0, 20.0, &format!("{} (Alt+P)", t("Preview pane")), true, app.s.preview_pane);
+        let r = widgets::icon_button_sized(ui, icons::ICON_VERTICAL_SPLIT, 32.4, 18.0, &format!("{} (Alt+P)", t("Preview pane")), true, app.s.preview_pane);
         if r.clicked() {
             app.cmds.push(Cmd::TogglePreview);
         }
         let split_icon = if app.s.split_mode == crate::settings::SplitMode::Horizontal { icons::ICON_HORIZONTAL_SPLIT } else { icons::ICON_SPLITSCREEN };
         let split_resp = widgets::icon_button_sized(
-            ui, split_icon, 36.0, 20.0, t("Split view"), true, app.s.split_mode != crate::settings::SplitMode::Off,
+            ui, split_icon, 32.4, 18.0, t("Split view"), true, app.s.split_mode != crate::settings::SplitMode::Off,
         );
         egui::Popup::menu(&split_resp).show(|ui| {
             widgets::menu_frame(ui, 220.0);
