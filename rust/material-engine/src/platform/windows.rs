@@ -1059,6 +1059,17 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
         ref_count: AtomicU32,
     }
 
+    #[repr(C)]
+    struct ShellDropSourceVtbl {
+        base__: IUnknown_Vtbl,
+        query_continue_drag: usize,
+        give_feedback: unsafe extern "system" fn(*mut core::ffi::c_void, DROPEFFECT) -> HRESULT,
+    }
+
+    const _: () = assert!(
+        std::mem::size_of::<ShellDropSourceVtbl>() == std::mem::size_of::<IDropSource_Vtbl>()
+    );
+
     unsafe extern "system" fn shell_drop_source_query_interface(
         this: *mut core::ffi::c_void,
         iid: *const GUID,
@@ -1126,16 +1137,16 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
         DRAGDROP_S_USEDEFAULTCURSORS
     }
 
-    static DROP_SOURCE_VTABLE: std::sync::OnceLock<IDropSource_Vtbl> =
+    static DROP_SOURCE_VTABLE: std::sync::OnceLock<ShellDropSourceVtbl> =
         std::sync::OnceLock::new();
-    let drop_source_vtable = DROP_SOURCE_VTABLE.get_or_init(|| IDropSource_Vtbl {
+    let drop_source_vtable = DROP_SOURCE_VTABLE.get_or_init(|| ShellDropSourceVtbl {
         base__: IUnknown_Vtbl {
             QueryInterface: shell_drop_source_query_interface,
             AddRef: shell_drop_source_add_ref,
             Release: shell_drop_source_release,
         },
-        QueryContinueDrag: shell_drop_source_query_continue_drag as usize,
-        GiveFeedback: shell_drop_source_give_feedback,
+        query_continue_drag: shell_drop_source_query_continue_drag as usize,
+        give_feedback: shell_drop_source_give_feedback,
     });
 
     unsafe {
@@ -1177,7 +1188,7 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
         let data: windows::core::Result<IDataObject> =
             SHCreateDataObject(None, Some(&consts), None::<&IDataObject>);
         let drop_ptr = Box::into_raw(Box::new(ShellDropSource {
-            vtable: drop_source_vtable,
+            vtable: drop_source_vtable as *const ShellDropSourceVtbl as *const IDropSource_Vtbl,
             ref_count: AtomicU32::new(1),
         }));
         let drop_source: IDropSource = IDropSource::from_raw(drop_ptr as *mut core::ffi::c_void);
