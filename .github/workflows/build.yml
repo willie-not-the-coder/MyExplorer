@@ -53,13 +53,40 @@ jobs:
           "MYEXPLORER_BUILD_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Build MyExplorer portable executable
-        shell: msys2 {0}
+        shell: pwsh
         run: |
-          set -e
-          export MSYS2_ARG_CONV_EXCL='*'
-          test -f scripts/build/build-explorer.bat || { echo 'ERROR: scripts/build/build-explorer.bat is missing from the checkout.' >&2; exit 1; }
-          test -f scripts/build/stamp-build.ps1 || { echo 'ERROR: scripts/build/stamp-build.ps1 is missing from the checkout.' >&2; exit 1; }
-          cmd.exe /d /c 'call "%GITHUB_WORKSPACE%\scripts\build\build-explorer.bat"'
+          $ErrorActionPreference = 'Stop'
+          $repo = $env:GITHUB_WORKSPACE
+          $buildScript = Join-Path $repo 'scripts\build\build-explorer.bat'
+          $stampScript = Join-Path $repo 'scripts\build\stamp-build.ps1'
+
+          foreach ($required in @($buildScript, $stampScript)) {
+            if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+              throw "Required Windows build helper is missing: $required"
+            }
+          }
+
+          # The MSYS2 setup action adds its UCRT64 tools to the inherited PATH.
+          # Invoke the batch file from PowerShell directly; do not nest cmd.exe
+          # inside an MSYS2 shell, which corrupts quoting of the absolute path.
+          foreach ($tool in @('cargo', 'rustc', 'windres')) {
+            if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+              throw "Required build tool '$tool' is not available on PATH."
+            }
+          }
+
+          Push-Location $repo
+          try {
+            & $buildScript
+            $buildExitCode = $LASTEXITCODE
+          }
+          finally {
+            Pop-Location
+          }
+
+          if ($buildExitCode -ne 0) {
+            throw "build-explorer.bat failed with exit code $buildExitCode."
+          }
 
       - name: Verify portable executable
         shell: pwsh

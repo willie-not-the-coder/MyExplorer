@@ -157,10 +157,25 @@ require("query_continue_drag: shell_drop_source_query_continue_drag as *const ()
         "Shell IDropSource vtable still uses a direct function-item-to-integer cast")
 require("query_continue_drag: shell_drop_source_query_continue_drag as usize" not in windows,
         "Compiler-warning direct function-item-to-integer cast remains in the shell drag vtable")
-require("test -f scripts/build/build-explorer.bat" in workflow_text and
-        "test -f scripts/build/stamp-build.ps1" in workflow_text and
-        "%GITHUB_WORKSPACE%\\scripts\\build\\build-explorer.bat" in workflow_text,
-        "GitHub Actions build step does not preflight and invoke the build script by absolute checkout path")
+build_step_marker = "      - name: Build MyExplorer portable executable"
+if build_step_marker in workflow_text:
+    build_step = workflow_text.split(build_step_marker, 1)[1].split("      - name:", 1)[0]
+else:
+    build_step = ""
+require("shell: pwsh" in build_step and
+        "$buildScript = Join-Path $repo 'scripts\\build\\build-explorer.bat'" in build_step and
+        "$stampScript = Join-Path $repo 'scripts\\build\\stamp-build.ps1'" in build_step and
+        "Test-Path -LiteralPath $required -PathType Leaf" in build_step,
+        "GitHub Actions build step does not validate both Windows helpers using PowerShell literal paths")
+require("foreach ($tool in @('cargo', 'rustc', 'windres'))" in build_step and
+        "Get-Command $tool" in build_step and "path-type: inherit" in workflow_text,
+        "GitHub Actions build step does not verify the required Rust/MinGW tools on the inherited PATH")
+require("& $buildScript" in build_step and "$buildExitCode = $LASTEXITCODE" in build_step and
+        "Push-Location $repo" in build_step and "Pop-Location" in build_step,
+        "GitHub Actions does not invoke the absolute batch path directly from PowerShell and propagate its exit code")
+require("cmd.exe /d /c" not in build_step and "shell: msys2 {0}" not in build_step and
+        "MSYS2_ARG_CONV_EXCL" not in build_step,
+        "Fragile nested MSYS2-to-cmd.exe quoting remains in the Windows build step")
 require("--manifest-path rust\\material-engine\\Cargo.toml" in build,
         "Batch build script is not pointing at the imported Rust application")
 require("set_icon" in build_rs and "set_manifest_file" in build_rs and "OriginalFilename" in build_rs,

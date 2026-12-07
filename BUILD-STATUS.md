@@ -16,3 +16,12 @@ Static source verification: **181 checks passed** using `python scripts/verify-s
 The uploaded Patch08 CI log shows that `cargo test --locked` completed and the failure occurred at the subsequent `cmd.exe` invocation of `scripts\build\build-explorer.bat`. Patch08 source ZIP lacked both `scripts/build/build-explorer.bat` and `scripts/build/stamp-build.ps1`, despite references to them in the build workflow, root `build.bat`, README, and source verifier. Patch09 restores both helpers, adds CI preflight checks and invokes the batch file through `%GITHUB_WORKSPACE%`. It also applies the compiler-recommended pointer cast for the `IDropSource::QueryContinueDrag` vtable entry.
 
 The Patch09 source verifier passes **186 static integrity checks**, including regression checks for these defects. A successful Windows release build is still pending execution on the Windows CI runner; this package does not contain a claimed or placeholder executable.
+
+
+## Patch10 Windows workflow quoting repair — 2026-12-07
+
+The uploaded `logs_patch09.zip` confirms that `cargo test --locked` completed with **31 passed, 0 failed, 4 ignored**. The subsequent batch invocation failed because the workflow ran `cmd.exe /d /c` from MSYS2 Bash with nested quoting; Windows received literal backslash-escaped quote characters around the absolute `build-explorer.bat` path and attempted to execute that malformed token.
+
+Patch10 moves the build step to `pwsh`, constructs both helper paths with `Join-Path`, validates them with `Test-Path -LiteralPath`, verifies `cargo`, `rustc`, and `windres` are present on the PATH inherited from `msys2/setup-msys2`, then invokes `& $buildScript` directly and propagates `$LASTEXITCODE`. The MSYS2 setup step remains in place to supply MinGW tools. The verifier rejects the former nested `cmd.exe` / MSYS2 shell pattern and checks the new PowerShell invocation and tool preflight.
+
+Patch10 source verification: **189 static integrity checks passed** using `python scripts/verify-source.py`. Workflow YAML syntax and the Patch09-to-Patch10 patch-application test also passed. A native Windows release build remains pending on GitHub Actions; this environment does not have Cargo, rustc, PowerShell, or the Windows GNU toolchain, so no compiled EXE is claimed or included.

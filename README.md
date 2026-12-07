@@ -47,6 +47,6 @@ The optional default-file-manager switch backs up the prior registry values and 
 
 No generated executable binaries are checked into the source archive. Windows compilation and runtime validation must be performed by the Windows GitHub Actions runner.
 
-## Patch09 build fixes
+## Patch09 and Patch10 build fixes
 
-Patch09 restores the two Windows release helper scripts under `scripts/build/`, adds explicit GitHub Actions preflight checks and an absolute checkout-path invocation, and fixes the Rust function-pointer cast warning in the native shell drag vtable. See `PATCH09-CHANGELOG.md`.
+Patch09 restores the two Windows release helper scripts under `scripts/build/` and fixes the Rust function-pointer cast warning in the native shell drag vtable. Patch10 replaces the nested MSYS2/Bash-to-`cmd.exe` invocation with a PowerShell step that validates the helper scripts and Rust/MinGW tools, invokes the absolute batch-file path directly, and propagates its exit code. See `PATCH09-CHANGELOG.md` and `PATCH10-CHANGELOG.md`.
