@@ -1117,18 +1117,18 @@ pub fn font_smoothing() -> Option<(bool, bool, u32)> {
 // Default file manager
 //
 // Per user (HKCU, no administrator rights) or for every user (HKLM, run
-// elevated through UAC). Folders, drives, "This PC" (Win+E) and the generic
-// Folder "open" verb (used by "Show in folder" in Chrome and other apps) go
-// to this app. Every value we change is backed up first (under
+// elevated through UAC). Folders, drives, "This PC" (desktop icon + Win+E)
+// and the generic Folder "open" verb (used by "Show in folder" in Chrome and
+// other apps) go to this app. Every value we change is backed up first (under
 // <root>\Software\FileExplorerNext\DefaultBackup) and restored exactly.
-// The legacy registry identifier is intentionally retained so an existing
-// FileExplorerNext installation can still be detected and fully restored.
 
 use windows::Win32::System::Registry::HKEY;
 
 const DFM_VERB: &str = "FileExplorerNext";
-/// "This PC" (Win+E opens it).
-const THIS_PC_CLSID: &str = r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
+/// "This PC" taskbar / Win+E shell CLSID.
+const THIS_PC_WIN_E_CLSID: &str = r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
+/// "This PC" desktop icon CLSID.
+const THIS_PC_DESKTOP_CLSID: &str = r"Software\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 const BACKUP_KEY: &str = r"Software\FileExplorerNext\DefaultBackup";
 /// Backup marker: the value did not exist before.
 const ABSENT: &str = "\u{1}absent";
@@ -1388,6 +1388,7 @@ pub fn set_default_file_manager_in(exe: &Path, scope: DefaultScope) -> Result<()
     let root = root_of(scope);
     let exe = exe.to_string_lossy();
     let open = format!("\"{exe}\" \"%1\"");
+    let launch_this_pc = format!("\"{exe}\"");
     for class in ["Directory", "Drive"] {
         let base = format!(r"Software\Classes\{class}\shell");
         reg_set_sz(root, &format!(r"{base}\{DFM_VERB}"), None, "Open in MyExplorer")?;
@@ -1406,10 +1407,22 @@ pub fn set_default_file_manager_in(exe: &Path, scope: DefaultScope) -> Result<()
     let folder = r"Software\Classes\Folder\shell\open\command";
     set_with_backup(root, folder, None, &open)?;
     set_with_backup(root, folder, Some("DelegateExecute"), "")?;
-    // Win+E and "This PC": open the app (no argument = start page).
-    let cmd = format!(r"{THIS_PC_CLSID}\shell\opennewwindow\command");
-    set_with_backup(root, &cmd, None, &format!("\"{exe}\""))?;
-    set_with_backup(root, &cmd, Some("DelegateExecute"), "")?;
+
+    // "This PC" desktop icon ({20D04FE0-3AEA-1069-A2D8-08002B30309D}) + Win+E ({52205fd8-5dfb-447d-801a-d0b52f2e83e1}).
+    // Note: in HKLM, Windows protects built-in CLSID keys with TrustedInstaller ACLs,
+    // so treat HKLM CLSID writes as best-effort instead of failing the whole registration.
+    let clsid_targets = [
+        format!(r"{THIS_PC_DESKTOP_CLSID}\shell\open\command"),
+        format!(r"{THIS_PC_WIN_E_CLSID}\shell\opennewwindow\command"),
+    ];
+    for cmd in &clsid_targets {
+        let r1 = set_with_backup(root, cmd, None, &launch_this_pc);
+        let r2 = set_with_backup(root, cmd, Some("DelegateExecute"), "");
+        if scope == DefaultScope::User {
+            r1?;
+            r2?;
+        }
+    }
     notify_assoc_changed();
     Ok(())
 }
@@ -1471,7 +1484,9 @@ pub fn restore_windows_explorer_in(scope: DefaultScope) -> Result<(), String> {
             reg_set_sz(root, subkey, name, &prev)
         };
         if let Err(e) = r {
-            errors.push(e);
+            if !(scope == DefaultScope::Machine && subkey.starts_with(r"Software\Classes\CLSID\")) {
+                errors.push(e);
+            }
         }
     }
     // Remove our own keys.
@@ -1507,11 +1522,33 @@ pub fn restore_windows_explorer() -> Result<(), String> {
     restore_windows_explorer_in(DefaultScope::User)
 }
 
+fn elevated_log_path() -> PathBuf {
+    std::env::temp_dir().join("myexplorer_elevated.log")
+}
+
 /// Runs this exe elevated (UAC prompt) with `args` and waits for it.
 pub fn run_elevated(args: &str) -> Result<(), String> {
     use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
     use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    let flag = args.trim();
+    if is_elevated() {
+        let argv = vec![String::new(), flag.to_string()];
+        if let Some(code) = elevated_entry(&argv) {
+            if code == 0 {
+                return Ok(());
+            }
+            let detail = std::fs::read_to_string(elevated_log_path()).unwrap_or_default();
+            return Err(if detail.trim().is_empty() {
+                format!("Failed with exit code {code}")
+            } else {
+                detail.trim().to_string()
+            });
+        }
+    }
+    let log_path = elevated_log_path();
+    let _ = std::fs::remove_file(&log_path);
+
     let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
     let file = HSTRING::from(exe.as_os_str());
     let params = HSTRING::from(args);
@@ -1530,7 +1567,7 @@ pub fn run_elevated(args: &str) -> Result<(), String> {
     unsafe {
         if let Err(e) = ShellExecuteExW(&mut info) {
             if e.code() == ERROR_CANCELLED.to_hresult() {
-                return Err("Administrator rights were not granted (UAC prompt cancelled).".into());
+                return Err("UAC elevation prompt was cancelled.".into());
             }
             return Err(format!("Elevation failed: {}", e.message()));
         }
@@ -1544,9 +1581,12 @@ pub fn run_elevated(args: &str) -> Result<(), String> {
         if code == 0 {
             Ok(())
         } else {
-            Err(format!(
-                "Elevated helper failed with exit code {code} (check HKLM permissions or logs)."
-            ))
+            let detail = std::fs::read_to_string(&log_path).unwrap_or_default();
+            Err(if detail.trim().is_empty() {
+                format!("Elevated helper failed with exit code {code}")
+            } else {
+                detail.trim().to_string()
+            })
         }
     }
 }
@@ -1571,6 +1611,7 @@ pub fn elevated_entry(args: &[String]) -> Option<i32> {
     match res {
         Ok(()) => Some(0),
         Err(msg) => {
+            let _ = std::fs::write(elevated_log_path(), &msg);
             eprintln!("elevated_entry error: {msg}");
             Some(1)
         }
