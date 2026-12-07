@@ -54,7 +54,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let resp = Modal::new(Id::new("modal-dialog"))
         .frame(dialog_frame(&p))
         .backdrop_color(p.scrim)
-        .show(ctx, |ui| match &mut dialog {
+        .show(ctx, |ui| match &dialog {
             Dialog::ConfirmDelete { paths, permanent } => {
                 ui.set_width(420.0);
                 title(ui, Some(icons::ICON_DELETE_FOREVER), if *permanent { t("Delete permanently") } else { t("Delete") });
@@ -494,7 +494,7 @@ fn properties(ui: &mut Ui, ps: &crate::app::PropsState, p: &theme::Palette) {
     }
 }
 
-fn disk_analyzer(ui: &mut Ui, state: &mut crate::app::DiskAnalyzerState, p: &theme::Palette) {
+fn disk_analyzer(ui: &mut Ui, state: &crate::app::DiskAnalyzerState, p: &theme::Palette) {
     title(ui, Some(icons::ICON_STORAGE), t("Disk analysis"));
     ui.label(egui::RichText::new(state.root.to_string_lossy()).color(p.on_surface_variant));
     ui.add_space(8.0);
