@@ -148,6 +148,19 @@ require("fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>)" in read("ru
 require("cargo build --locked" in build and "--bin MyExplorer-portable" in build,
         "Windows build script does not build the Rust portable executable with a lockfile")
 require("cargo generate-lockfile" in build, "Build script does not create a Cargo.lock for fresh source archives")
+require("scripts\\build\\stamp-build.ps1" in build and "powershell" in build,
+        "Windows release script does not invoke the build-version stamping helper")
+require("FAST_BUILD_VERSION" in read("scripts/build/stamp-build.ps1") and
+        "build-version.txt" in read("scripts/build/stamp-build.ps1"),
+        "Build-version stamping helper does not emit the header and version file expected by CI")
+require("query_continue_drag: shell_drop_source_query_continue_drag as *const () as usize" in windows,
+        "Shell IDropSource vtable still uses a direct function-item-to-integer cast")
+require("query_continue_drag: shell_drop_source_query_continue_drag as usize" not in windows,
+        "Compiler-warning direct function-item-to-integer cast remains in the shell drag vtable")
+require("test -f scripts/build/build-explorer.bat" in workflow_text and
+        "test -f scripts/build/stamp-build.ps1" in workflow_text and
+        "%GITHUB_WORKSPACE%\\scripts\\build\\build-explorer.bat" in workflow_text,
+        "GitHub Actions build step does not preflight and invoke the build script by absolute checkout path")
 require("--manifest-path rust\\material-engine\\Cargo.toml" in build,
         "Batch build script is not pointing at the imported Rust application")
 require("set_icon" in build_rs and "set_manifest_file" in build_rs and "OriginalFilename" in build_rs,

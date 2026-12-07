@@ -57,7 +57,9 @@ jobs:
         run: |
           set -e
           export MSYS2_ARG_CONV_EXCL='*'
-          cmd.exe /d /c 'scripts\build\build-explorer.bat'
+          test -f scripts/build/build-explorer.bat || { echo 'ERROR: scripts/build/build-explorer.bat is missing from the checkout.' >&2; exit 1; }
+          test -f scripts/build/stamp-build.ps1 || { echo 'ERROR: scripts/build/stamp-build.ps1 is missing from the checkout.' >&2; exit 1; }
+          cmd.exe /d /c 'call "%GITHUB_WORKSPACE%\scripts\build\build-explorer.bat"'
 
       - name: Verify portable executable
         shell: pwsh

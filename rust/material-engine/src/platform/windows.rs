@@ -1199,7 +1199,7 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
             AddRef: shell_drop_source_add_ref,
             Release: shell_drop_source_release,
         },
-        query_continue_drag: shell_drop_source_query_continue_drag as usize,
+        query_continue_drag: shell_drop_source_query_continue_drag as *const () as usize,
         give_feedback: shell_drop_source_give_feedback,
     });
 
