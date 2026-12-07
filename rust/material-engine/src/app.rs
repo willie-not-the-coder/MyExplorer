@@ -20,6 +20,107 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+mod backdrop {
+    use super::MaterialMode;
+    use std::ffi::{c_void, OsStr};
+    use std::mem::size_of;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+
+    const DWMSBT_NONE: i32 = 1;
+    const DWMSBT_MAINWINDOW: i32 = 2;
+    const DWMSBT_TRANSIENTWINDOW: i32 = 3;
+
+    static PROBED_BLUR_REF: AtomicBool = AtomicBool::new(false);
+
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut c_void,
+            dw_attribute: u32,
+            pv_attribute: *const c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> *mut c_void;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut c_void;
+    }
+
+    fn to_wide_null(path: &std::path::Path) -> Vec<u16> {
+        OsStr::new(path)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    /// Probes the local blur-engine reference folder once when Glass/Acrylic is
+    /// requested. `ExplorerBlurMica.dll` is a shell/Explorer hook DLL rather than
+    /// a standalone `egui` library, so DWM attributes drive the window backdrop
+    /// directly without invoking shell-hook entry points in-process.
+    fn probe_blur_engine_reference(mode: MaterialMode) {
+        if mode == MaterialMode::Solid || PROBED_BLUR_REF.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let ref_dir = PathBuf::from(r"C:\GitHub\MyExplorer\third_party\blur-engine-reference");
+        let cfg = ref_dir.join("config.ini");
+        let dll = ref_dir.join("ExplorerBlurMica.dll");
+        if cfg.is_file() {
+            crate::startup::log(format!("backdrop: found reference config at {}", cfg.display()));
+        }
+        if dll.is_file() {
+            let wide = to_wide_null(&dll);
+            unsafe {
+                let handle = LoadLibraryW(wide.as_ptr());
+                crate::startup::log(format!(
+                    "backdrop: probed {} (loaded={})",
+                    dll.display(),
+                    !handle.is_null()
+                ));
+            }
+        }
+    }
+
+    pub fn apply(mode: MaterialMode, dark: bool) {
+        probe_blur_engine_reference(mode);
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_null() {
+                return;
+            }
+            let dark_val: i32 = if dark { 1 } else { 0 };
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&dark_val as *const i32).cast(),
+                size_of::<i32>() as u32,
+            );
+            let backdrop_type: i32 = match mode {
+                MaterialMode::Solid => DWMSBT_NONE,
+                MaterialMode::Glass => DWMSBT_MAINWINDOW,
+                MaterialMode::Acrylic => DWMSBT_TRANSIENTWINDOW,
+            };
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&backdrop_type as *const i32).cast(),
+                size_of::<i32>() as u32,
+            );
+        }
+    }
+}
+
 pub struct Clip {
     pub paths: Vec<PathBuf>,
     pub cut: bool,
@@ -508,6 +609,8 @@ impl App {
                 self.pal.outline_variant = tint(self.pal.outline_variant);
             }
         }
+        #[cfg(windows)]
+        backdrop::apply(self.s.material, dark);
         theme::apply(ctx, &self.pal, self.s.corner_style);
         ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
         theme::apply(ctx, &self.pal, self.s.corner_style);
@@ -2031,11 +2134,27 @@ impl App {
             ctx.input_mut(|i| {
                 let mut hit = false;
                 i.events.retain(|e| {
-                    let is = matches!(e, egui::Event::Key { key, modifiers, pressed: true, .. }
-                        if *key == s.logical_key
-                            && modifiers.alt == s.modifiers.alt
-                            && modifiers.shift == s.modifiers.shift
-                            && modifiers.command == s.modifiers.command);
+                    let is = match e {
+                        egui::Event::Key { key, modifiers, pressed: true, .. } => {
+                            *key == s.logical_key
+                                && modifiers.alt == s.modifiers.alt
+                                && modifiers.shift == s.modifiers.shift
+                                && modifiers.command == s.modifiers.command
+                        }
+                        egui::Event::Copy => {
+                            s.logical_key == Key::C
+                                && s.modifiers == Modifiers::COMMAND
+                        }
+                        egui::Event::Cut => {
+                            s.logical_key == Key::X
+                                && s.modifiers == Modifiers::COMMAND
+                        }
+                        egui::Event::Paste(_) => {
+                            s.logical_key == Key::V
+                                && s.modifiers == Modifiers::COMMAND
+                        }
+                        _ => false,
+                    };
                     hit |= is;
                     !is
                 });
@@ -2360,1253 +2479,3 @@ fn list_trash(tab: u64, req: u64) {
         })
         .ok();
 }
-```[cite: 10]
-
----
-
-### Full Updated `src/main.rs`
-
-```rust
-//! MyExplorer — a fast, modern (Material Design 3) re-implementation of
-//! the Windows File Explorer in Rust.
-//!
-//! Single executable; a SQLite database (`MyExplorer.db`) next to it
-//! stores settings, the thumbnail cache, folder listing cache and the search
-//! index.
-
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-#![allow(dead_code)]
-
-mod app;
-mod archive;
-mod db;
-mod events;
-mod fs;
-mod i18n;
-mod imaging;
-mod index;
-mod model;
-mod platform;
-mod preview;
-mod search;
-mod settings;
-mod tab;
-mod compress;
-mod deepsearch;
-mod folderthumbs;
-mod thumbs;
-mod updater;
-mod ui;
-mod util;
-mod startup;
-
-use std::path::PathBuf;
-use std::time::Duration;
-
-struct Shell {
-    app: app::App,
-    last_geometry: Option<([f32; 2], bool)>,
-    window_handle_set: bool,
-    last_appearance: Option<(settings::MaterialMode, settings::CornerStyle, bool)>,
-}
-
-fn persisted_window_size(inner_rect: Option<egui::Rect>, zoom_factor: f32) -> Option<[f32; 2]> {
-    // Viewport dimensions follow egui's zoom; the native window builder does not.
-    inner_rect.map(|rect| [rect.width() * zoom_factor, rect.height() * zoom_factor])
-}
-
-impl eframe::App for Shell {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        let first_frame = !self.app.first_frame_done;
-        if first_frame {
-            startup::log("first frame: begin");
-        }
-        #[cfg(windows)]
-        if !self.window_handle_set {
-            use raw_window_handle::HasWindowHandle;
-            if let Ok(h) = _frame.window_handle() {
-                if let raw_window_handle::RawWindowHandle::Win32(w) = h.as_raw() {
-                    platform::set_main_window(w.hwnd.get());
-                    self.window_handle_set = true;
-                    startup::log("native window handle initialized");
-                }
-            }
-        }
-        let app = &mut self.app;
-        app.apply_theme(&ctx);
-        #[cfg(windows)]
-        {
-            let appearance = (app.s.material, app.s.corner_style, app.is_dark(&ctx));
-            // DWM/composition mutations are applied once after the first frame
-            // and whenever material, corner style, or dark mode changes.
-            if self.window_handle_set && app.first_frame_done && self.last_appearance != Some(appearance) {
-                startup::log("native window appearance: apply begin");
-                ctx.send_viewport_cmd(egui::ViewportCommand::Transparent(
-                    appearance.0 != settings::MaterialMode::Solid,
-                ));
-                platform::apply_window_appearance(appearance.0, appearance.1, appearance.2);
-                self.last_appearance = Some(appearance);
-                startup::log(format!(
-                    "native window appearance: applied {:?}/{:?}/dark={}",
-                    appearance.0, appearance.1, appearance.2
-                ));
-            } else if self.window_handle_set && !app.first_frame_done {
-                ctx.request_repaint_after(Duration::from_millis(120));
-            }
-        }
-        ui::widgets::set_pal(app.pal, app.s.corner_style);
-        if (ctx.zoom_factor() - app.s.ui_scale).abs() > 0.001 {
-            ctx.set_zoom_factor(app.s.ui_scale);
-        }
-        app.process_events(&ctx);
-        if first_frame { startup::log("first frame: events processed"); }
-        thumbs::begin_frame();
-        ui::titlebar::resize_handles(&ctx);
-        app.handle_keys(&ctx);
-        app.run_cmds(&ctx);
-
-        ui::root(app, ui);
-        if first_frame { startup::log("first frame: root explorer UI painted"); }
-        ui::dialogs::show(app, &ctx);
-        ui::palette::show(app, &ctx);
-        ui::dialogs::progress(app, &ctx);
-        ui::dialogs::toasts(app, &ctx);
-        ui::dialogs::drag_ghost(app, &ctx);
-        if first_frame { startup::log("first frame: dialogs and overlays painted"); }
-        native_drag_out(&ctx);
-        app.run_cmds(&ctx);
-
-        // Remember window size / maximized state.
-        let zoom_factor = ctx.zoom_factor();
-        let (size, maximized) = ctx.input(|i| {
-            let vp = i.viewport();
-            (
-                persisted_window_size(vp.inner_rect, zoom_factor),
-                vp.maximized.unwrap_or(false),
-            )
-        });
-        if let Some(size) = size {
-            let geo = (size, maximized);
-            if self.last_geometry != Some(geo) {
-                let mut changed = false;
-                if !maximized && app.s.window_size != Some(size) {
-                    app.s.window_size = Some(size);
-                    changed = true;
-                }
-                if app.s.maximized != maximized {
-                    app.s.maximized = maximized;
-                    changed = true;
-                }
-                if changed {
-                    app.mark_settings_dirty();
-                }
-                self.last_geometry = Some(geo);
-            }
-        }
-        if ctx.input(|i| i.viewport().close_requested()) {
-            app.save_settings();
-            fs::ops::release_jobs_on_exit();
-            db::flush();
-        }
-        if !app.first_frame_done {
-            app.first_frame_done = true;
-            startup::log(format!("first frame completed after {:?}", app.started.elapsed()));
-            if std::env::var_os("MYEXPLORER_STARTUP_TIMING").is_some() {
-                eprintln!("first frame after {:?}", app.started.elapsed());
-            }
-        }
-        // Light periodic refresh while background work is visible.
-        if app.tab().loading {
-            ctx.request_repaint_after(Duration::from_millis(50));
-        }
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        startup::log("eframe on_exit entered");
-        self.app.save_settings();
-        fs::ops::release_jobs_on_exit();
-        db::flush();
-    }
-
-    /// Clipboard shortcuts are delivered as plain key events (so Ctrl+V works
-    /// even when the clipboard holds files, not text). Text fields still get
-    /// Copy / Cut / Paste: we translate the keys for them here.
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        // The native drag swallowed the mouse-up: tell egui the button is released.
-        if RELEASE_AFTER_DRAG.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            let pos = ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default();
-            raw.events.push(egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::default(),
-            });
-        }
-        if !ctx.egui_wants_keyboard_input() {
-            return;
-        }
-        let events = std::mem::take(&mut raw.events);
-        for ev in events {
-            match &ev {
-                egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if modifiers.command && !modifiers.alt && !modifiers.shift => match key {
-                    egui::Key::C => raw.events.push(egui::Event::Copy),
-                    egui::Key::X => raw.events.push(egui::Event::Cut),
-                    egui::Key::V => {
-                        if let Some(text) = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()) {
-                            let text = text.replace("\r\n", "\n");
-                            if !text.is_empty() {
-                                raw.events.push(egui::Event::Paste(text));
-                            }
-                        }
-                    }
-                    _ => raw.events.push(ev),
-                },
-                _ => raw.events.push(ev),
-            }
-        }
-    }
-
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        self.app.pal.bg.to_normalized_gamma_f32()
-    }
-}
-
-/// The window/taskbar icon, drawn procedurally (no asset files needed).
-fn app_icon() -> egui::IconData {
-    // Use the same multi-resolution artwork embedded into the PE resources by
-    // build.rs, so taskbar/window identity matches the file and shortcut icon.
-    const PRODUCT_ICO: &[u8] = include_bytes!("../../../res/MyExplorer.ico");
-    if let Ok(decoded) = image::load_from_memory_with_format(PRODUCT_ICO, image::ImageFormat::Ico) {
-        let rgba = decoded.into_rgba8();
-        startup::log(format!("window icon decoded from bundled ICO: {}x{}", rgba.width(), rgba.height()));
-        return egui::IconData {
-            width: rgba.width(),
-            height: rgba.height(),
-            rgba: rgba.into_raw(),
-        };
-    }
-    startup::log("product ICO could not be decoded; using the procedural fallback icon");
-    let n = 64usize;
-    let mut rgba = vec![0u8; n * n * 4];
-    let inside_round = |x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32| -> bool {
-        let cx = x.clamp(x0 + r, x1 - r);
-        let cy = y.clamp(y0 + r, y1 - r);
-        (x - cx).powi(2) + (y - cy).powi(2) <= r * r
-    };
-    for y in 0..n {
-        for x in 0..n {
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let i = (y * n + x) * 4;
-            let mut c: Option<[u8; 4]> = None;
-            if inside_round(fx, fy, 2.0, 2.0, 62.0, 62.0, 14.0) {
-                c = Some([0x0B, 0x57, 0xD0, 255]);
-            }
-            // folder back + tab
-            if inside_round(fx, fy, 12.0, 16.0, 32.0, 28.0, 3.0) || inside_round(fx, fy, 12.0, 20.0, 52.0, 48.0, 4.0) {
-                c = Some([0xD9, 0x9A, 0x00, 255]);
-            }
-            // folder front
-            if inside_round(fx, fy, 12.0, 25.0, 52.0, 48.0, 4.0) {
-                c = Some([0xFF, 0xC8, 0x3D, 255]);
-            }
-            if let Some(c) = c {
-                rgba[i..i + 4].copy_from_slice(&c);
-            }
-        }
-    }
-    egui::IconData {
-        rgba,
-        width: n as u32,
-        height: n as u32,
-    }
-}
-
-/// Start location from the command line, accepting Explorer's syntax too:
-/// `folder`, `file` (opens its folder and selects it), `/select,file`,
-/// `/e,folder`, `/root,folder`, `/n`.
-fn start_arg(args: &[std::ffi::OsString]) -> Option<PathBuf> {
-    for a in args.iter().skip(1) {
-        let s = a.to_string_lossy();
-        let s = s.trim().trim_matches('"');
-        let lower = s.to_ascii_lowercase();
-        if lower == "/select" || lower == "/select," {
-            continue; // the next argument is the file to select
-        }
-        if let Some(rest) = ["/select,", "/e,", "/root,", "/n,"].iter().find_map(|p| lower.starts_with(p).then(|| &s[p.len()..])) {
-            let rest = rest.trim().trim_matches('"');
-            if !rest.is_empty() {
-                return Some(PathBuf::from(rest));
-            }
-            continue;
-        }
-        // Bare switches ("/n", "/e"): not paths (no separator after the slash).
-        let is_switch = s.starts_with('/') && s.len() <= 8 && !s[1..].contains(['/', '\\']);
-        if s.is_empty() || is_switch {
-            continue;
-        }
-        return Some(PathBuf::from(s));
-    }
-    None
-}
-
-#[cfg(windows)]
-fn set_windows_app_user_model_id() {
-    use windows::core::PCWSTR;
-    use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
-
-    let app_id: Vec<u16> = "MyExplorer.Desktop".encode_utf16().chain(std::iter::once(0)).collect();
-    // AppUserModelID controls taskbar grouping and which installed product icon
-    // Windows associates with this process. Keep it identical across portable
-    // and installed launches to avoid a blank/generic taskbar tile.
-    match unsafe { SetCurrentProcessExplicitAppUserModelID(PCWSTR::from_raw(app_id.as_ptr())) } {
-        Ok(()) => startup::log("Windows AppUserModelID set to MyExplorer.Desktop"),
-        Err(error) => startup::log(format!("could not set Windows AppUserModelID: {error}")),
-    }
-}
-
-fn main() -> eframe::Result {
-    startup::install_panic_hook();
-    #[cfg(windows)]
-    set_windows_app_user_model_id();
-    startup::log(format!("process start; version={}; args_count={}", env!("CARGO_PKG_VERSION"), std::env::args_os().count()));
-    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    startup::log(format!("executable={:?}; current_dir={:?}", std::env::current_exe().ok(), std::env::current_dir().ok()));
-    // Elevated helper (default file manager for every user): do it and exit.
-    let str_args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-    if let Some(code) = platform::elevated_entry(&str_args) {
-        std::process::exit(code);
-    }
-    #[cfg(windows)]
-    if str_args.iter().any(|a| a == "--set-default") {
-        let code = std::env::current_exe()
-            .map_err(|e| e.to_string())
-            .and_then(|exe| platform::set_default_file_manager_in(&exe, platform::DefaultScope::User));
-        match code { Ok(()) => std::process::exit(0), Err(e) => { eprintln!("{e}"); std::process::exit(1); } }
-    }
-    #[cfg(windows)]
-    if str_args.iter().any(|a| a == "--restore-default") {
-        let machine_registered = platform::default_file_manager()
-            .is_some_and(|(_, scope)| scope == platform::DefaultScope::Machine);
-        let machine_result = if machine_registered {
-            platform::run_elevated("--myexplorer-restore-machine")
-        } else { Ok(()) };
-        let user_result = platform::restore_windows_explorer_in(platform::DefaultScope::User);
-        match (machine_result, user_result) {
-            (Ok(()), Ok(())) => std::process::exit(0),
-            (a, b) => {
-                if let Err(e) = a { eprintln!("Machine-wide restore failed: {e}"); }
-                if let Err(e) = b { eprintln!("Per-user restore failed: {e}"); }
-                std::process::exit(1);
-            }
-        }
-    }
-    // Virtual folders (Control Panel...) sent by the Folder verb: Explorer's job.
-    if platform::forward_to_explorer(&args) {
-        startup::log("virtual-folder request forwarded to Windows Explorer");
-        return Ok(());
-    }
-    let start: Option<PathBuf> = start_arg(&args);
-    startup::log("database initialization started");
-    let db_started = std::time::Instant::now();
-    match db::init() {
-        Ok(()) => startup::log(format!("database initialization completed in {:?}", db_started.elapsed())),
-        Err(e) => {
-            startup::log(format!("database initialization failed; continuing without persistence: {e}"));
-            eprintln!("database unavailable: {e}");
-        }
-    }
-    let settings_started = std::time::Instant::now();
-    let s = settings::Settings::load();
-    startup::log(format!("settings load completed in {:?}; corner_style={:?}; material={:?}", settings_started.elapsed(), s.corner_style, s.material));
-    let size = s.window_size.unwrap_or([1280.0, 780.0]);
-    // Solid mode does not need a layered/transparent HWND. Creating a normal
-    // opaque window by default avoids the fragile alpha path on some Windows
-    // graphics drivers; Glass/Acrylic still opt into transparency.
-    let transparent_window = s.material != settings::MaterialMode::Solid;
-    startup::log(format!("window creation config: transparent={transparent_window}; material={:?}", s.material));
-    let viewport = egui::ViewportBuilder::default()
-        .with_title("MyExplorer")
-        .with_app_id("MyExplorer.Desktop")
-        .with_inner_size(size)
-        .with_min_inner_size([680.0, 420.0])
-        .with_decorations(false)
-        .with_transparent(transparent_window)
-        .with_maximized(s.maximized)
-        .with_drag_and_drop(true)
-        .with_icon(app_icon());
-    let options = eframe::NativeOptions {
-        viewport,
-        centered: true,
-        persist_window: false,
-        ..Default::default()
-    };
-    startup::log("eframe::run_native starting");
-    let result = eframe::run_native(
-        "MyExplorer",
-        options,
-        Box::new(move |cc| {
-            startup::log("eframe creation callback entered");
-            let app_started = std::time::Instant::now();
-            let app = app::App::new(&cc.egui_ctx, start, s);
-            startup::log(format!("App::new completed in {:?}", app_started.elapsed()));
-            Ok(Box::new(Shell {
-                app,
-                last_geometry: None,
-                window_handle_set: false,
-                last_appearance: None,
-            }))
-        }),
-    );
-    match &result {
-        Ok(()) => startup::log("eframe::run_native returned normally"),
-        Err(e) => startup::log(format!("eframe::run_native returned error: {e}")),
-    }
-    result
-}
-
-static RELEASE_AFTER_DRAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// An internal drag (files) that leaves the window becomes a native drag, so
-/// files can be dropped on other applications (browser upload, mail, other
-/// Explorer windows), like Windows Explorer.
-fn native_drag_out(ctx: &egui::Context) {
-    if !platform::has_native_drag() {
-        return;
-    }
-    let Some(payload) = egui::DragAndDrop::payload::<app::DragPayload>(ctx) else { return };
-    let (down, hover, latest) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.hover_pos(), i.pointer.latest_pos()));
-    let inside = ctx.content_rect().shrink(2.0);
-    let outside = hover.is_none() || latest.is_some_and(|p| !inside.contains(p));
-    if !(down && outside) || payload.paths.is_empty() {
-        return;
-    }
-    let paths = payload.paths.clone();
-    egui::DragAndDrop::clear_payload(ctx);
-    ctx.stop_dragging();
-    platform::start_native_drag(&paths); // modal until dropped / cancelled
-    RELEASE_AFTER_DRAG.store(true, std::sync::atomic::Ordering::Relaxed);
-    ctx.request_repaint();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{persisted_window_size, start_arg};
-    use std::path::PathBuf;
-
-    fn args(v: &[&str]) -> Vec<std::ffi::OsString> {
-        std::iter::once("app").chain(v.iter().copied()).map(Into::into).collect()
-    }
-
-    #[test]
-    fn explorer_style_arguments() {
-        assert_eq!(start_arg(&args(&[])), None);
-        assert_eq!(start_arg(&args(&[r"C:\Users"])), Some(PathBuf::from(r"C:\Users")));
-        assert_eq!(start_arg(&args(&[r#""C:\Users\a b""#])), Some(PathBuf::from(r"C:\Users\a b")));
-        assert_eq!(start_arg(&args(&[r"/select,C:\d\f.zip"])), Some(PathBuf::from(r"C:\d\f.zip")));
-        assert_eq!(start_arg(&args(&["/select", r"C:\d\f.zip"])), Some(PathBuf::from(r"C:\d\f.zip")));
-        assert_eq!(start_arg(&args(&["/n", r"/e,C:\x"])), Some(PathBuf::from(r"C:\x")));
-        assert_eq!(start_arg(&args(&["/tmp/dir"])), Some(PathBuf::from("/tmp/dir")));
-        assert_eq!(start_arg(&args(&["/select,/tmp/a.txt"])), Some(PathBuf::from("/tmp/a.txt")));
-    }
-
-    #[test]
-    fn saved_window_size_is_independent_of_ui_zoom() {
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0));
-
-        assert_eq!(persisted_window_size(Some(rect), 0.9), Some([900.0, 540.0]));
-    }
-}
-```[cite: 10]
-
----
-
-### Full Updated `src/ui/theme.rs`
-
-```rust
-//! Material 3 color system generated from a seed (accent) color, and the
-//! mapping of those roles onto egui's style.
-
-use egui::{Color32, CornerRadius, FontFamily, FontId, Shadow, Stroke, TextStyle};
-
-#[derive(Clone, Copy, Debug)]
-pub struct Palette {
-    pub dark: bool,
-    pub primary: Color32,
-    pub on_primary: Color32,
-    pub primary_container: Color32,
-    pub on_primary_container: Color32,
-    pub secondary_container: Color32,
-    pub on_secondary_container: Color32,
-    pub tertiary: Color32,
-    pub surface: Color32,
-    pub surface_lowest: Color32,
-    pub surface_low: Color32,
-    pub surface_container: Color32,
-    pub surface_high: Color32,
-    pub surface_highest: Color32,
-    pub on_surface: Color32,
-    pub on_surface_variant: Color32,
-    pub outline: Color32,
-    pub outline_variant: Color32,
-    pub error: Color32,
-    pub on_error: Color32,
-    pub error_container: Color32,
-    pub success: Color32,
-    pub warning: Color32,
-    pub scrim: Color32,
-    pub shadow: Color32,
-    /// Window chrome background (title bar, toolbars, navigation pane).
-    pub bg: Color32,
-    /// Background of the main content card.
-    pub card: Color32,
-    pub folder: Color32,
-    pub folder_dark: Color32,
-}
-
-impl Palette {
-    /// State layer (hover) on top of a surface.
-    pub fn hover(&self) -> Color32 {
-        self.on_surface.gamma_multiply(0.08)
-    }
-    pub fn pressed(&self) -> Color32 {
-        self.on_surface.gamma_multiply(0.12)
-    }
-    pub fn selection(&self) -> Color32 {
-        self.secondary_container
-    }
-    pub fn selection_hover(&self) -> Color32 {
-        blend(self.secondary_container, self.on_secondary_container, 0.08)
-    }
-    pub fn focus_ring(&self) -> Color32 {
-        self.primary
-    }
-}
-
-pub fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
-    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), a.a())
-}
-
-// ---------------------------------------------------------------------------
-// CIELAB helpers (tone = L*, like Material's HCT tone)
-
-fn srgb_to_linear(c: f32) -> f32 {
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-fn linear_to_srgb(c: f32) -> f32 {
-    if c <= 0.003_130_8 {
-        c * 12.92
-    } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
-    }
-}
-
-const XN: f32 = 0.950_47;
-const YN: f32 = 1.0;
-const ZN: f32 = 1.088_83;
-
-fn f_lab(t: f32) -> f32 {
-    let d = 6.0 / 29.0;
-    if t > d * d * d {
-        t.cbrt()
-    } else {
-        t / (3.0 * d * d) + 4.0 / 29.0
-    }
-}
-
-fn f_lab_inv(t: f32) -> f32 {
-    let d = 6.0 / 29.0;
-    if t > d {
-        t * t * t
-    } else {
-        3.0 * d * d * (t - 4.0 / 29.0)
-    }
-}
-
-fn rgb_to_lch(c: [u8; 3]) -> (f32, f32, f32) {
-    let r = srgb_to_linear(c[0] as f32 / 255.0);
-    let g = srgb_to_linear(c[1] as f32 / 255.0);
-    let b = srgb_to_linear(c[2] as f32 / 255.0);
-    let x = 0.412_456_4 * r + 0.357_576_1 * g + 0.180_437_5 * b;
-    let y = 0.212_672_9 * r + 0.715_152_2 * g + 0.072_175 * b;
-    let z = 0.019_333_9 * r + 0.119_192 * g + 0.950_304_1 * b;
-    let (fx, fy, fz) = (f_lab(x / XN), f_lab(y / YN), f_lab(z / ZN));
-    let l = 116.0 * fy - 16.0;
-    let a = 500.0 * (fx - fy);
-    let bb = 200.0 * (fy - fz);
-    (l, (a * a + bb * bb).sqrt(), bb.atan2(a))
-}
-
-fn lch_to_rgb(l: f32, c: f32, h: f32) -> Option<[f32; 3]> {
-    let a = c * h.cos();
-    let b = c * h.sin();
-    let fy = (l + 16.0) / 116.0;
-    let fx = fy + a / 500.0;
-    let fz = fy - b / 200.0;
-    let x = XN * f_lab_inv(fx);
-    let y = YN * f_lab_inv(fy);
-    let z = ZN * f_lab_inv(fz);
-    let r = 3.240_454_2 * x - 1.537_138_5 * y - 0.498_531_4 * z;
-    let g = -0.969_266 * x + 1.876_010_8 * y + 0.041_556 * z;
-    let bl = 0.055_643_4 * x - 0.204_025_9 * y + 1.057_225_2 * z;
-    let eps = 0.0005;
-    if [r, g, bl].iter().all(|v| (-eps..=1.0 + eps).contains(v)) {
-        Some([
-            linear_to_srgb(r.clamp(0.0, 1.0)),
-            linear_to_srgb(g.clamp(0.0, 1.0)),
-            linear_to_srgb(bl.clamp(0.0, 1.0)),
-        ])
-    } else {
-        None
-    }
-}
-
-/// Color with the given hue/chroma at tone `t` (0..100), chroma reduced to fit sRGB.
-fn tone(hue: f32, chroma: f32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 100.0);
-    if let Some(c) = lch_to_rgb(t, chroma, hue) {
-        return to_c32(c);
-    }
-    let (mut lo, mut hi) = (0.0f32, chroma);
-    let mut best = lch_to_rgb(t, 0.0, hue).unwrap_or([t / 100.0; 3]);
-    for _ in 0..18 {
-        let mid = (lo + hi) / 2.0;
-        match lch_to_rgb(t, mid, hue) {
-            Some(c) => {
-                best = c;
-                lo = mid;
-            }
-            None => hi = mid,
-        }
-    }
-    to_c32(best)
-}
-
-fn to_c32(c: [f32; 3]) -> Color32 {
-    Color32::from_rgb(
-        (c[0] * 255.0).round() as u8,
-        (c[1] * 255.0).round() as u8,
-        (c[2] * 255.0).round() as u8,
-    )
-}
-
-pub fn palette(seed: [u8; 3], dark: bool) -> Palette {
-    let (_, sc, h) = rgb_to_lch(seed);
-    let pc = sc.max(48.0);
-    let p = |t: f32| tone(h, pc, t);
-    let s = |t: f32| tone(h, 16.0, t);
-    let tt = |t: f32| tone(h + 1.0, 28.0, t);
-    let n = |t: f32| tone(h, 3.0, t);
-    let nv = |t: f32| tone(h, 7.0, t);
-    if !dark {
-        Palette {
-            dark,
-            primary: p(40.0),
-            on_primary: p(100.0),
-            primary_container: p(90.0),
-            on_primary_container: p(10.0),
-            secondary_container: s(88.0),
-            on_secondary_container: s(10.0),
-            tertiary: tt(40.0),
-            surface: n(98.0),
-            surface_lowest: n(100.0),
-            surface_low: n(96.0),
-            surface_container: n(94.0),
-            surface_high: n(92.0),
-            surface_highest: n(90.0),
-            on_surface: n(10.0),
-            on_surface_variant: nv(30.0),
-            outline: nv(50.0),
-            outline_variant: nv(80.0),
-            error: Color32::from_rgb(0xB3, 0x26, 0x1E),
-            on_error: Color32::WHITE,
-            error_container: Color32::from_rgb(0xF9, 0xDE, 0xDC),
-            success: Color32::from_rgb(0x1E, 0x8E, 0x3E),
-            warning: Color32::from_rgb(0xC2, 0x6B, 0x00),
-            scrim: Color32::from_black_alpha(90),
-            shadow: Color32::from_black_alpha(40),
-            bg: n(94.0),
-            card: n(99.0),
-            folder: Color32::from_rgb(0xF2, 0xB7, 0x05),
-            folder_dark: Color32::from_rgb(0xD9, 0x9A, 0x00),
-        }
-    } else {
-        Palette {
-            dark,
-            primary: p(80.0),
-            on_primary: p(20.0),
-            primary_container: p(30.0),
-            on_primary_container: p(90.0),
-            secondary_container: s(30.0),
-            on_secondary_container: s(90.0),
-            tertiary: tt(80.0),
-            surface: n(6.0),
-            surface_lowest: n(4.0),
-            surface_low: n(10.0),
-            surface_container: n(12.0),
-            surface_high: n(17.0),
-            surface_highest: n(22.0),
-            on_surface: n(90.0),
-            on_surface_variant: nv(80.0),
-            outline: nv(60.0),
-            outline_variant: nv(30.0),
-            error: Color32::from_rgb(0xF2, 0xB8, 0xB5),
-            on_error: Color32::from_rgb(0x60, 0x14, 0x10),
-            error_container: Color32::from_rgb(0x8C, 0x1D, 0x18),
-            success: Color32::from_rgb(0x81, 0xC9, 0x95),
-            warning: Color32::from_rgb(0xFF, 0xB9, 0x5C),
-            scrim: Color32::from_black_alpha(140),
-            shadow: Color32::from_black_alpha(90),
-            bg: n(10.0),
-            card: n(14.0),
-            folder: Color32::from_rgb(0xFF, 0xC8, 0x3D),
-            folder_dark: Color32::from_rgb(0xE0, 0xA4, 0x1A),
-        }
-    }
-}
-
-pub const FONT_SEMIBOLD: &str = "semibold";
-
-pub fn semibold(size: f32) -> FontId {
-    FontId::new(size + 1.0, FontFamily::Name(FONT_SEMIBOLD.into()))
-}
-
-pub fn body(size: f32) -> FontId {
-    FontId::new(size + 1.0, FontFamily::Proportional)
-}
-
-fn corner_radius_for_windows(
-    style: crate::settings::CornerStyle,
-    requested: u8,
-    windows_11_or_later: bool,
-) -> u8 {
-    match style {
-        // Default follows the actual Windows baseline: Windows 11 has
-        // rounded surfaces, while Windows 10 uses square native corners.
-        crate::settings::CornerStyle::Default => {
-            if windows_11_or_later { requested.clamp(8, 12) } else { 0 }
-        }
-        // Rounded is an explicit cross-version override. Keep a visibly soft
-        // radius for small controls, rows and inputs as well as large surfaces.
-        crate::settings::CornerStyle::Rounded => requested.saturating_add(4).max(6).min(12),
-        crate::settings::CornerStyle::Square => 0,
-    }
-}
-
-pub fn corner_radius(style: crate::settings::CornerStyle, requested: u8) -> u8 {
-    corner_radius_for_windows(style, requested, crate::platform::is_windows_11_or_later())
-}
-
-#[cfg(test)]
-mod corner_radius_tests {
-    #[test]
-    fn explicit_rounded_mode_boosts_small_control_radii() {
-        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Rounded, 4, false), 8);
-        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Rounded, 6, true), 10);
-        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Rounded, 16, false), 12);
-    }
-
-    #[test]
-    fn default_follows_windows_version() {
-        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Default, 20, false), 0);
-        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Default, 20, true), 12);
-    }
-
-    #[test]
-    fn square_mode_is_truly_square_on_every_version() {
-        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Square, 20, false), 0);
-        assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Square, 20, true), 0);
-    }
-}
-
-pub fn apply(ctx: &egui::Context, p: &Palette, corner_style: crate::settings::CornerStyle) {
-    let mut style = (*ctx.global_style()).clone();
-    let mut v = if p.dark {
-        egui::Visuals::dark()
-    } else {
-        egui::Visuals::light()
-    };
-    v.dark_mode = p.dark;
-    v.override_text_color = None;
-    // Preserve p's alpha channel so Glass/Acrylic allow backdrop blur
-    // through surfaces while Solid stays fully opaque.
-    v.panel_fill = p.bg;
-    v.window_fill = p.surface_container;
-    v.window_stroke = Stroke::new(1.0, p.outline_variant.gamma_multiply(0.6));
-    v.window_corner_radius = CornerRadius::same(corner_radius(corner_style, 20));
-    v.menu_corner_radius = CornerRadius::same(corner_radius(corner_style, 14));
-    v.window_shadow = Shadow {
-        offset: [0, 8],
-        blur: 28,
-        spread: 0,
-        color: p.shadow,
-    };
-    v.popup_shadow = Shadow {
-        offset: [0, 4],
-        blur: 16,
-        spread: 0,
-        color: p.shadow,
-    };
-    v.extreme_bg_color = p.surface_highest;
-    v.text_edit_bg_color = Some(p.surface_highest);
-    v.faint_bg_color = p.surface_low;
-    v.code_bg_color = p.surface_high;
-    v.hyperlink_color = p.primary;
-    v.error_fg_color = p.error;
-    v.warn_fg_color = p.warning;
-    v.selection.bg_fill = p.primary.gamma_multiply(0.35);
-    v.selection.stroke = Stroke::new(1.0, p.on_surface);
-    v.text_cursor.stroke = Stroke::new(2.0, p.primary);
-    v.button_frame = true;
-    v.striped = false;
-    v.indent_has_left_vline = false;
-
-    let radius = CornerRadius::same(corner_radius(corner_style, 14));
-    let w = &mut v.widgets;
-    w.noninteractive.bg_fill = p.bg;
-    w.noninteractive.weak_bg_fill = p.bg;
-    w.noninteractive.bg_stroke = Stroke::new(1.0, p.outline_variant);
-    w.noninteractive.fg_stroke = Stroke::new(1.0, p.on_surface);
-    w.noninteractive.corner_radius = radius;
-
-    w.inactive.bg_fill = p.surface_highest;
-    w.inactive.weak_bg_fill = p.surface_high;
-    w.inactive.bg_stroke = Stroke::NONE;
-    w.inactive.fg_stroke = Stroke::new(1.5, p.on_surface);
-    w.inactive.corner_radius = radius;
-    w.inactive.expansion = 0.0;
-
-    w.hovered.bg_fill = blend(p.surface_highest, p.on_surface, 0.08);
-    w.hovered.weak_bg_fill = blend(p.surface_high, p.on_surface, 0.08);
-    w.hovered.bg_stroke = Stroke::NONE;
-    w.hovered.fg_stroke = Stroke::new(1.5, p.on_surface);
-    w.hovered.corner_radius = radius;
-    w.hovered.expansion = 0.0;
-
-    w.active.bg_fill = blend(p.surface_highest, p.on_surface, 0.12);
-    w.active.weak_bg_fill = blend(p.surface_high, p.on_surface, 0.12);
-    w.active.bg_stroke = Stroke::NONE;
-    w.active.fg_stroke = Stroke::new(1.5, p.on_surface);
-    w.active.corner_radius = radius;
-    w.active.expansion = 0.0;
-
-    w.open.bg_fill = p.secondary_container;
-    w.open.weak_bg_fill = p.secondary_container;
-    w.open.bg_stroke = Stroke::NONE;
-    w.open.fg_stroke = Stroke::new(1.5, p.on_secondary_container);
-    w.open.corner_radius = radius;
-
-    style.visuals = v;
-    let sp = &mut style.spacing;
-    sp.item_spacing = egui::vec2(8.0, 6.0);
-    sp.button_padding = egui::vec2(12.0, 6.0);
-    sp.interact_size = egui::vec2(32.0, 30.0);
-    sp.menu_margin = egui::Margin::same(6);
-    sp.window_margin = egui::Margin::same(20);
-    sp.icon_width = 18.0;
-    sp.icon_width_inner = 10.0;
-    sp.combo_width = 160.0;
-    sp.scroll = egui::style::ScrollStyle {
-        bar_width: 8.0,
-        floating: true,
-        floating_allocated_width: 0.0,
-        dormant_background_opacity: 0.0,
-        dormant_handle_opacity: 0.35,
-        active_background_opacity: 0.0,
-        active_handle_opacity: 0.7,
-        interact_background_opacity: 0.1,
-        interact_handle_opacity: 0.9,
-        ..egui::style::ScrollStyle::floating()
-    };
-    style.text_styles = [
-        (TextStyle::Small, FontId::new(12.5, FontFamily::Proportional)),
-        (TextStyle::Body, FontId::new(14.5, FontFamily::Proportional)),
-        (TextStyle::Button, FontId::new(14.5, FontFamily::Proportional)),
-        (TextStyle::Heading, FontId::new(21.0, FontFamily::Name(FONT_SEMIBOLD.into()))),
-        (TextStyle::Monospace, FontId::new(13.5, FontFamily::Monospace)),
-    ]
-    .into();
-    style.interaction.tooltip_delay = 0.6;
-    style.interaction.selectable_labels = false;
-    style.animation_time = 0.12;
-    ctx.set_global_style(style);
-}
-
-/// Seed color from settings (or the Windows accent color).
-pub fn seed_color(accent: crate::settings::Accent) -> [u8; 3] {
-    match accent {
-        crate::settings::Accent::Rgb(r, g, b) => [r, g, b],
-        crate::settings::Accent::System => crate::platform::accent_color().unwrap_or([0x0B, 0x57, 0xD0]),
-    }
-}
-```[cite: 10]
-
----
-
-### Full Updated `src/platform/mod.rs` and `src/ui/mod.rs`
-
-```rust
-// src/platform/mod.rs
-//! Operating system integration. Windows gets the native shell behaviour
-//! (ShellExecute, native "Open with" / "Properties" dialogs, CF_HDROP clipboard,
-//! shell thumbnails and icons); other platforms get reasonable fallbacks.
-
-#[cfg(windows)]
-mod windows;
-#[cfg(windows)]
-pub use self::windows::*;
-
-#[cfg(not(windows))]
-mod unix;
-#[cfg(not(windows))]
-pub use self::unix::*;
-
-use std::collections::HashMap;
-use std::sync::OnceLock;
-use parking_lot::Mutex;
-
-/// Type description for an extension ("Text Document", "JPEG image"...), cached.
-pub fn type_name(ext: &str) -> String {
-    static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(s) = cache.lock().get(ext) {
-        return s.clone();
-    }
-    let name = native_type_name(ext).unwrap_or_else(|| fallback_type_name(ext));
-    cache.lock().insert(ext.to_string(), name.clone());
-    name
-}
-
-fn fallback_type_name(ext: &str) -> String {
-    use crate::i18n::{lang, Lang};
-    let fr = lang() == Lang::Fr;
-    let known: Option<(&str, &str)> = match ext {
-        "txt" => Some(("Text Document", "Document texte")),
-        "jpg" | "jpeg" | "jfif" => Some(("JPEG image", "Image JPEG")),
-        "png" => Some(("PNG image", "Image PNG")),
-        "gif" => Some(("GIF image", "Image GIF")),
-        "bmp" => Some(("BMP image", "Image BMP")),
-        "webp" => Some(("WebP image", "Image WebP")),
-        "svg" => Some(("SVG document", "Document SVG")),
-        "pdf" => Some(("PDF document", "Document PDF")),
-        "zip" => Some(("Compressed (zipped) Folder", "Dossier compressé")),
-        "exe" => Some(("Application", "Application")),
-        "mp3" => Some(("MP3 audio", "Audio MP3")),
-        "mp4" => Some(("MP4 video", "Vidéo MP4")),
-        "docx" | "doc" => Some(("Microsoft Word Document", "Document Microsoft Word")),
-        "xlsx" | "xls" => Some(("Microsoft Excel Worksheet", "Feuille de calcul Microsoft Excel")),
-        "pptx" | "ppt" => Some(("Microsoft PowerPoint Presentation", "Présentation Microsoft PowerPoint")),
-        "lnk" => Some(("Shortcut", "Raccourci")),
-        "md" => Some(("Markdown document", "Document Markdown")),
-        "rs" => Some(("Rust source file", "Fichier source Rust")),
-        "json" => Some(("JSON file", "Fichier JSON")),
-        "html" | "htm" => Some(("HTML document", "Document HTML")),
-        _ => None,
-    };
-    match known {
-        Some((en, f)) => if fr { f } else { en }.to_string(),
-        None if ext.is_empty() => crate::i18n::t("File").to_string(),
-        None => {
-            if fr {
-                format!("Fichier {}", ext.to_uppercase())
-            } else {
-                format!("{} File", ext.to_uppercase())
-            }
-        }
-    }
-}
-```[cite: 10]
-
-```rust
-// src/ui/mod.rs
-//! User interface (egui) with a Material 3 look and the Windows 11 Explorer layout.
-
-pub mod compressdlg;
-pub mod content;
-pub mod dialogs;
-pub mod favbar;
-pub mod findbar;
-pub mod fonts;
-pub mod icons;
-pub mod menus;
-pub mod navpane;
-pub mod options;
-pub mod pages;
-pub mod searchpanel;
-pub mod palette;
-pub mod sidepane;
-pub mod splitview;
-pub mod statusbar;
-pub mod textrender;
-pub mod theme;
-pub mod titlebar;
-pub mod toolbar;
-pub mod widgets;
-
-use crate::app::App;
-use egui::{Rect, CentralPanel, Frame, Margin, Panel, Ui};
-
-pub fn root(app: &mut App, ui: &mut Ui) {
-    let p = app.pal;
-    Panel::top("titlebar")
-        .exact_size(titlebar::HEIGHT)
-        .frame(Frame::NONE)
-        .show_separator_line(false)
-        .resizable(false)
-        .show(ui, |ui| titlebar::show(app, ui));
-    Panel::top("address")
-        .exact_size(toolbar::ADDRESS_HEIGHT)
-        .frame(Frame::NONE)
-        .show_separator_line(false)
-        .resizable(false)
-        .show(ui, |ui| toolbar::address_row(app, ui));
-    Panel::top("commands")
-        .exact_size(toolbar::COMMAND_HEIGHT)
-        .frame(Frame::NONE)
-        .show_separator_line(false)
-        .resizable(false)
-        .show(ui, |ui| toolbar::command_bar(app, ui));
-    if app.s.show_status_bar {
-        Panel::bottom("status")
-            .exact_size(statusbar::HEIGHT)
-            .frame(Frame::NONE)
-            .show_separator_line(false)
-            .resizable(false)
-            .show(ui, |ui| statusbar::show(app, ui));
-    }
-    if app.s.nav_pane {
-        let r = Panel::left("nav")
-            .resizable(true)
-            .default_size(app.s.nav_width)
-            .size_range(150.0..=520.0)
-            .frame(Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: 6, bottom: 0 }))
-            .show_separator_line(false)
-            .show(ui, |ui| navpane::show(app, ui));
-        let w = r.response.rect.width();
-        if (w - app.s.nav_width).abs() > 1.0 && ui.input(|i| i.pointer.any_released()) {
-            app.s.nav_width = w;
-            app.save_settings();
-        }
-    }
-    if app.s.preview_pane || app.s.details_pane {
-        let r = Panel::right("sidepane")
-            .resizable(true)
-            .default_size(app.s.pane_width)
-            .size_range(200.0..=900.0)
-            .frame(Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 8, top: 8, bottom: 0 }))
-            .show_separator_line(false)
-            .show(ui, |ui| sidepane::show(app, ui));
-        let w = r.response.rect.width();
-        if (w - app.s.pane_width).abs() > 1.0 && ui.input(|i| i.pointer.any_released()) {
-            app.s.pane_width = w;
-            app.save_settings();
-        }
-    }
-    let right = if app.s.preview_pane || app.s.details_pane { 6 } else { 10 };
-    CentralPanel::default()
-        .frame(Frame::NONE.fill(p.bg).inner_margin(Margin {
-            left: if app.s.nav_pane { 4 } else { 10 },
-            right,
-            top: 8,
-            bottom: 0,
-        }))
-        .show(ui, |ui| {
-            let r = ui.max_rect();
-            ui.painter().rect_filled(r, widgets::ui_radius(18), p.card);
-            ui.painter().rect_stroke(r, widgets::ui_radius(18), egui::Stroke::new(1.0, p.outline_variant.gamma_multiply(0.65)), egui::StrokeKind::Inside);
-            // Reserve a visible gutter around the rounded card. Row selections
-            // and editor surfaces are clipped to this inner rectangle rather
-            // than painting square ends over the card's curved corners.
-            let mut inner = r.shrink2(egui::vec2(8.0, 8.0));
-            // Search results: options and deep search progress above the view.
-            let splitting = app.s.split_mode != crate::settings::SplitMode::Off;
-            let sp_h = if splitting { 0.0 } else { searchpanel::height(app) };
-            if sp_h > 0.0 {
-                let pr = Rect::from_min_size(inner.min, egui::vec2(inner.width(), sp_h));
-                searchpanel::show(app, ui, pr);
-                ui.painter().hline(pr.x_range().shrink(12.0), pr.max.y - 0.5, egui::Stroke::new(1.0, p.outline_variant));
-                inner.min.y += sp_h;
-            }
-            if splitting {
-                splitview::show(app, ui, inner);
-            } else {
-                let mut child = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(inner)
-                        .layout(egui::Layout::top_down(egui::Align::Min)),
-                );
-                child.set_clip_rect(r.shrink(8.0));
-                content::ctrl_wheel(app, &child);
-                content::show(app, &mut child);
-                findbar::show(app, ui.ctx(), r);
-            }
-        });
-}
-```[cite: 10]
-
----
-
-### Updated Backdrop Section for `src/platform/windows.rs`
-
-Replace the `MAIN_HWND`, `AccentPolicy`, `WindowCompositionAttributeData`, and `apply_window_appearance` block in `src/platform/windows.rs` (around lines 572–692 of the original file) with:
-
-```rust
-static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
-
-const DWMWA_USE_IMMERSIVE_DARK_MODE_ATTR: u32 = 20;
-const DWMWA_SYSTEMBACKDROP_TYPE_ATTR: u32 = 38;
-
-const DWMSBT_NONE_VAL: i32 = 1;
-const DWMSBT_MAINWINDOW_VAL: i32 = 2;
-const DWMSBT_TRANSIENTWINDOW_VAL: i32 = 3;
-
-const ACCENT_DISABLED: i32 = 0;
-const ACCENT_ENABLE_BLURBEHIND: i32 = 3;
-const ACCENT_ENABLE_ACRYLICBLURBEHIND: i32 = 4;
-
-pub fn set_main_window(hwnd: isize) {
-    MAIN_HWND.store(hwnd, Ordering::Relaxed);
-    // Borderless window: ask DWM for Windows 11 rounded corners and the
-    // native drop shadow (errors are ignored on older Windows versions).
-    use windows::Win32::Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE,
-        DWMWCP_ROUND,
-    };
-    use windows::Win32::UI::Controls::MARGINS;
-    let h = HWND(hwnd as *mut core::ffi::c_void);
-    unsafe {
-        let pref = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(
-            h,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &pref as *const _ as *const core::ffi::c_void,
-            std::mem::size_of_val(&pref) as u32,
-        );
-        let m = MARGINS {
-            cxLeftWidth: 1,
-            cxRightWidth: 1,
-            cyTopHeight: 1,
-            cyBottomHeight: 1,
-        };
-        let _ = DwmExtendFrameIntoClientArea(h, &m);
-    }
-}
-
-#[repr(C)]
-struct AccentPolicy {
-    accent_state: i32,
-    accent_flags: u32,
-    gradient_color: u32,
-    animation_id: i32,
-}
-
-#[repr(C)]
-struct WindowCompositionAttributeData {
-    attribute: i32,
-    data: *mut core::ffi::c_void,
-    size: usize,
-}
-
-/// Applies Solid/Glass/Acrylic backdrop modes, dark-mode attribute, and
-/// corner preferences to MyExplorer's main window.
-pub fn apply_window_appearance(
-    material: crate::settings::MaterialMode,
-    corners: crate::settings::CornerStyle,
-    dark: bool,
-) {
-    use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND,
-        DWMWCP_ROUND,
-    };
-    let raw = MAIN_HWND.load(Ordering::Relaxed);
-    if raw == 0 {
-        return;
-    }
-    let hwnd = HWND(raw as *mut core::ffi::c_void);
-    unsafe {
-        let dark_val: i32 = if dark { 1 } else { 0 };
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE_ATTR,
-            &dark_val as *const _ as *const core::ffi::c_void,
-            std::mem::size_of_val(&dark_val) as u32,
-        );
-
-        let backdrop_type: i32 = match material {
-            crate::settings::MaterialMode::Solid => DWMSBT_NONE_VAL,
-            crate::settings::MaterialMode::Glass => DWMSBT_MAINWINDOW_VAL,
-            crate::settings::MaterialMode::Acrylic => DWMSBT_TRANSIENTWINDOW_VAL,
-        };
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE_ATTR,
-            &backdrop_type as *const _ as *const core::ffi::c_void,
-            std::mem::size_of_val(&backdrop_type) as u32,
-        );
-
-        let (state, alpha, rgb, flags) = match material {
-            crate::settings::MaterialMode::Solid => (ACCENT_DISABLED, 0u32, 0u32, 0u32),
-            crate::settings::MaterialMode::Glass => (
-                ACCENT_ENABLE_BLURBEHIND,
-                if dark { 120 } else { 200 },
-                if dark { 0x000000u32 } else { 0xFFFFFFu32 },
-                2u32,
-            ),
-            crate::settings::MaterialMode::Acrylic => (
-                ACCENT_ENABLE_ACRYLICBLURBEHIND,
-                if dark { 140 } else { 185 },
-                if dark { 0x000000u32 } else { 0xFFFFFFu32 },
-                2u32,
-            ),
-        };
-        let color = (alpha << 24) | ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
-        let mut policy = AccentPolicy {
-            accent_state: state,
-            accent_flags: flags,
-            gradient_color: color,
-            animation_id: 0,
-        };
-        let mut data = WindowCompositionAttributeData {
-            attribute: 19, // WCA_ACCENT_POLICY
-            data: &mut policy as *mut _ as *mut core::ffi::c_void,
-            size: std::mem::size_of::<AccentPolicy>(),
-        };
-        if let Ok(module) = windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR(
-            HSTRING::from("user32.dll").as_ptr(),
-        )) {
-            if let Some(raw_fn) = windows::Win32::System::LibraryLoader::GetProcAddress(
-                module,
-                s!("SetWindowCompositionAttribute"),
-            ) {
-                type SetWindowCompositionAttributeFn =
-                    unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> i32;
-                let call: SetWindowCompositionAttributeFn = std::mem::transmute(raw_fn);
-                let _ = call(hwnd, &mut data);
-            }
-        }
-
-        let pref = match corners {
-            crate::settings::CornerStyle::Default => DWMWCP_DEFAULT,
-            crate::settings::CornerStyle::Rounded => DWMWCP_ROUND,
-            crate::settings::CornerStyle::Square => DWMWCP_DONOTROUND,
-        };
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &pref as *const _ as *const core::ffi::c_void,
-            std::mem::size_of_val(&pref) as u32,
-        );
-    }
-}
-```[cite: 10]

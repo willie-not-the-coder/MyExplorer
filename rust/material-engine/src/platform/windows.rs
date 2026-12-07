@@ -1040,40 +1040,95 @@ pub fn has_native_drag() -> bool {
 /// windows accept the files. Blocks until the drop; returns true if the
 /// target accepted it.
 pub fn start_native_drag(paths: &[PathBuf]) -> bool {
-    use windows::Win32::System::Com::IDataObject;
-    use windows::Win32::System::Ole::{IDropSource, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
+    use windows::core::{implement, Interface, IUnknown};
+    use windows::Win32::Foundation::{BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, E_UNEXPECTED, POINT, S_OK};
+    use windows::Win32::System::Com::{
+        CoInitializeEx, IDataObject, OleInitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    use windows::Win32::System::Ole::{
+        IDropSource, IDropSource_Impl, OleUninitialize, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
+    };
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHCreateDataObject, SHDoDragDrop};
+
+    #[implement(IDropSource)]
+    struct ShellDropSource;
+
+    impl IDropSource_Impl for ShellDropSource_Impl {
+        fn QueryContinueDrag(&self, fescapepressed: BOOL, grfkeystate: u32) -> windows::core::Result<()> {
+            if fescapepressed.as_bool() {
+                return Err(DRAGDROP_S_CANCEL.into());
+            }
+            // Left mouse button (MK_LBUTTON = 0x0001) released -> complete drop.
+            if (grfkeystate & 0x0001) == 0 {
+                return Err(DRAGDROP_S_DROP.into());
+            }
+            Ok(())
+        }
+
+        fn GiveFeedback(&self, _dweffect: DROPEFFECT) -> windows::core::Result<()> {
+            Err(windows::core::Error::from(windows::Win32::Foundation::HRESULT(0x00040100_u32 as i32))) // DRAGDROP_S_USEDEFAULTCURSORS
+        }
+    }
+
     unsafe {
+        let ole_ok = OleInitialize(None).is_ok();
+        if !ole_ok {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        }
+
         let pidls: Vec<*mut ITEMIDLIST> = paths
             .iter()
-            .map(|p| ILCreateFromPathW(&HSTRING::from(p.as_os_str())))
+            .filter_map(|p| {
+                std::fs::canonicalize(p)
+                    .ok()
+                    .or_else(|| Some(p.clone()))
+                    .map(|canon| ILCreateFromPathW(&HSTRING::from(canon.as_os_str())))
+            })
             .filter(|p| !p.is_null())
             .collect();
         if pidls.is_empty() {
+            if ole_ok {
+                OleUninitialize();
+            }
             return false;
         }
-        // Absolute PIDLs relative to the desktop (no common parent needed):
-        // the shell data object offers CF_HDROP, shell ID lists, file names...
+
         let consts: Vec<*const ITEMIDLIST> = pidls.iter().map(|p| *p as *const ITEMIDLIST).collect();
         let data: windows::core::Result<IDataObject> =
             SHCreateDataObject(None, Some(&consts), None::<&IDataObject>);
+        let drop_source: IDropSource = ShellDropSource.into();
         let hwnd = MAIN_HWND.load(Ordering::Relaxed);
         let owner = (hwnd != 0).then_some(HWND(hwnd as *mut core::ffi::c_void));
-        // Default drop source and drag image provided by the shell.
+
+        let mut effect = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
         let res = match data {
-            Ok(d) => SHDoDragDrop(
-                owner,
-                &d,
-                None::<&IDropSource>,
-                DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
-            ),
+            Ok(d) => {
+                // Ensure cursor position is initialized before modal OLE drag loop.
+                let mut pt = POINT::default();
+                let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
+                let _ = IUnknown::from(&d);
+                SHDoDragDrop(
+                    owner,
+                    &d,
+                    Some(&drop_source),
+                    effect,
+                )
+                .map(|eff| {
+                    effect = eff;
+                    eff
+                })
+            }
             Err(e) => Err(e),
         };
+
         for p in pidls {
             ILFree(Some(p as *const ITEMIDLIST));
         }
-        matches!(res, Ok(effect) if effect.0 != 0)
+        if ole_ok {
+            OleUninitialize();
+        }
+        matches!(res, Ok(_) | Err(_)) && effect.0 != 0
     }
 }
 
