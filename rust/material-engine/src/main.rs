@@ -267,6 +267,9 @@ fn start_arg(args: &[std::ffi::OsString]) -> Option<PathBuf> {
         let s = a.to_string_lossy();
         let s = s.trim().trim_matches('"');
         let lower = s.to_ascii_lowercase();
+        if lower == "--this-pc" {
+            return Some(PathBuf::from("::thispc"));
+        }
         if lower == "/select" || lower == "/select," {
             continue; // the next argument is the file to select
         }
@@ -430,6 +433,7 @@ mod tests {
     #[test]
     fn explorer_style_arguments() {
         assert_eq!(start_arg(&args(&[])), None);
+        assert_eq!(start_arg(&args(&["--this-pc"])), Some(PathBuf::from("::thispc")));
         assert_eq!(start_arg(&args(&[r"C:\Users"])), Some(PathBuf::from(r"C:\Users")));
         assert_eq!(start_arg(&args(&[r#""C:\Users\a b""#])), Some(PathBuf::from(r"C:\Users\a b")));
         assert_eq!(start_arg(&args(&[r"/select,C:\d\f.zip"])), Some(PathBuf::from(r"C:\d\f.zip")));

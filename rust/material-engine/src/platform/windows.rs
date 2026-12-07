@@ -161,7 +161,11 @@ pub fn open_with(path: &Path) -> Result<(), String> {
             pcszClass: PCWSTR::null(),
             oaifInFlags: OAIF_EXEC | OAIF_ALLOW_REGISTRATION,
         };
-        SHOpenWithDialog(None::<HWND>, &info).map_err(|e| e.message().to_string())
+        match SHOpenWithDialog(None::<HWND>, &info) {
+            Ok(()) => Ok(()),
+            Err(error) if matches!(error.code().0 as u32, 0x8007_04C7 | 0x8000_4004) => Ok(()),
+            Err(error) => Err(error.message().to_string()),
+        }
     }
 }
 
@@ -623,8 +627,8 @@ pub fn apply_window_appearance(
     dark: bool,
 ) {
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND,
-        DWMWCP_ROUND,
+        DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
     };
     let raw = MAIN_HWND.load(Ordering::Relaxed);
     if raw == 0 {
@@ -632,9 +636,26 @@ pub fn apply_window_appearance(
     }
     let hwnd = HWND(raw as *mut core::ffi::c_void);
     unsafe {
-        // Solid is the stable opaque HWND path; it needs only the documented
-        // DWM corner preference. Call the legacy accent API only for an
-        // explicitly selected Glass/Acrylic material.
+        let dark_value: i32 = if dark { 1 } else { 0 };
+        let backdrop_type: i32 = match material {
+            crate::settings::MaterialMode::Solid => 1,
+            crate::settings::MaterialMode::Glass => 2,
+            crate::settings::MaterialMode::Acrylic => 3,
+        };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark_value as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&dark_value) as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &backdrop_type as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&backdrop_type) as u32,
+        );
+        // Apply the native backdrop and corner attributes to the app window;
+        // the foreground HWND may instead be a transient shell popup.
         if material != crate::settings::MaterialMode::Solid {
             let (state, alpha, rgb) = match material {
                 crate::settings::MaterialMode::Solid => unreachable!(),
@@ -1555,7 +1576,7 @@ pub fn set_default_file_manager_in(exe: &Path, scope: DefaultScope) -> Result<()
     let root = root_of(scope);
     let exe = exe.to_string_lossy();
     let open = format!("\"{exe}\" \"%1\"");
-    let launch_this_pc = format!("\"{exe}\"");
+    let launch_this_pc = format!("\"{exe}\" --this-pc");
     for class in ["Directory", "Drive"] {
         let base = format!(r"Software\Classes\{class}\shell");
         reg_set_sz(root, &format!(r"{base}\{DFM_VERB}"), None, "Open in MyExplorer")?;

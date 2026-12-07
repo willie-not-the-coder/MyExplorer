@@ -13,7 +13,7 @@ use egui::text::{CCursor, CCursorRange};
 use egui::{pos2, vec2, Align2, Color32, Id, Rect, Sense, Stroke, StrokeKind, TextEdit, Ui};
 use std::path::{Component, PathBuf};
 
-pub const ADDRESS_HEIGHT: f32 = 48.0;
+pub const ADDRESS_HEIGHT: f32 = 44.0;
 pub const COMMAND_HEIGHT: f32 = 50.0;
 
 pub fn address_row(app: &mut App, ui: &mut Ui) {
@@ -25,7 +25,7 @@ pub fn address_row(app: &mut App, ui: &mut Ui) {
         let t = &app.tabs[ti];
         (!t.back.is_empty(), !t.forward.is_empty(), t.loc.parent().is_some())
     };
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(10.0, 6.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(10.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
     let ui = &mut child;
     ui.spacing_mut().item_spacing.x = 2.0;
     if widgets::icon_button(ui, icons::ICON_ARROW_BACK, &format!("{} (Alt+←)", t("Back")), can_back).clicked() {
@@ -180,6 +180,16 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
     }
 
     let loc = app.tabs[ti].loc.clone();
+    let address = loc
+        .search_root()
+        .path()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|| loc.title());
+    let mut pasted_address = None;
+    bg.context_menu(|ui| address_context_menu(ui, &address, &mut pasted_address));
+    if let Some(result) = pasted_address.take() {
+        apply_pasted_address(app, ti, result);
+    }
     let (icon, color) = crate::ui::titlebar::location_icon(&loc);
     icons::paint(&painter, pos2(bar.min.x + 22.0, bar.center().y), icon, 18.0, color.unwrap_or(p.on_surface_variant));
 
@@ -247,12 +257,21 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
             app.cmds.push(Cmd::Navigate(s.loc.clone()));
         }
         if let (Some(payload), Location::Folder(dest)) = (resp.dnd_release_payload::<DragPayload>(), &s.loc) {
-            let copy = ui.input(|i| i.modifiers.command);
+            let copy = crate::ui::content::should_copy_on_drop(
+                &payload.paths,
+                dest,
+                ui.input(|i| i.modifiers),
+            );
             app.cmds.push(Cmd::Drop {
                 paths: payload.paths.clone(),
                 dest: dest.clone(),
                 copy,
             });
+        }
+        let mut pasted_address = None;
+        resp.context_menu(|ui| address_context_menu(ui, &address, &mut pasted_address));
+        if let Some(result) = pasted_address.take() {
+            apply_pasted_address(app, ti, result);
         }
         x += w;
     }
@@ -310,6 +329,17 @@ fn address_editor(app: &mut App, ui: &mut Ui, bar: Rect) {
             .horizontal_align(egui::Align::Min).vertical_align(egui::Align::Center)
             .desired_width(inner.width()),
     );
+    let mut pasted_address = None;
+    resp.context_menu(|ui| address_context_menu(ui, &text, &mut pasted_address));
+    if let Some(result) = pasted_address.take() {
+        match result {
+            Ok(value) => {
+                text = value;
+                resp.request_focus();
+            }
+            Err(error) => app.toast(format!("{}: {error}", t("Could not read the clipboard"))),
+        }
+    }
     if app.tabs[ti].address_focus_pending {
         app.tabs[ti].address_focus_pending = false;
         resp.request_focus();
@@ -364,6 +394,34 @@ fn address_editor(app: &mut App, ui: &mut Ui, bar: Rect) {
         go_to_typed(app, &text);
     } else if resp.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         app.tabs[ti].address_edit = None;
+    }
+}
+
+fn address_context_menu(
+    ui: &mut Ui,
+    current: &str,
+    pasted: &mut Option<Result<String, String>>,
+) {
+    widgets::menu_frame(ui, 210.0);
+    if widgets::menu_item(ui, Some(icons::ICON_CONTENT_COPY), t("Copy address"), None, true).clicked() {
+        ui.ctx().copy_text(current.to_string());
+    }
+    if widgets::menu_item(ui, Some(icons::ICON_CONTENT_PASTE), t("Paste address"), None, true).clicked() {
+        *pasted = Some(
+            arboard::Clipboard::new()
+                .and_then(|mut clipboard| clipboard.get_text())
+                .map_err(|error| error.to_string()),
+        );
+    }
+}
+
+fn apply_pasted_address(app: &mut App, tab: usize, pasted: Result<String, String>) {
+    match pasted {
+        Ok(text) => {
+            app.tabs[tab].address_edit = Some(text);
+            app.tabs[tab].address_focus_pending = true;
+        }
+        Err(error) => app.toast(format!("{}: {error}", t("Could not read the clipboard"))),
     }
 }
 

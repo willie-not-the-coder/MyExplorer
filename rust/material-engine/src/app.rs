@@ -20,107 +20,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-#[cfg(windows)]
-mod backdrop {
-    use super::MaterialMode;
-    use std::ffi::{c_void, OsStr};
-    use std::mem::size_of;
-    use std::os::windows::ffi::OsStrExt;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
-    const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
-
-    const DWMSBT_NONE: i32 = 1;
-    const DWMSBT_MAINWINDOW: i32 = 2;
-    const DWMSBT_TRANSIENTWINDOW: i32 = 3;
-
-    static PROBED_BLUR_REF: AtomicBool = AtomicBool::new(false);
-
-    #[link(name = "dwmapi")]
-    unsafe extern "system" {
-        fn DwmSetWindowAttribute(
-            hwnd: *mut c_void,
-            dw_attribute: u32,
-            pv_attribute: *const c_void,
-            cb_attribute: u32,
-        ) -> i32;
-    }
-
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn GetForegroundWindow() -> *mut c_void;
-    }
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut c_void;
-    }
-
-    fn to_wide_null(path: &std::path::Path) -> Vec<u16> {
-        OsStr::new(path)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect()
-    }
-
-    /// Probes the local blur-engine reference folder once when Glass/Acrylic is
-    /// requested. `ExplorerBlurMica.dll` is a shell/Explorer hook DLL rather than
-    /// a standalone `egui` library, so DWM attributes drive the window backdrop
-    /// directly without invoking shell-hook entry points in-process.
-    fn probe_blur_engine_reference(mode: MaterialMode) {
-        if mode == MaterialMode::Solid || PROBED_BLUR_REF.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        let ref_dir = PathBuf::from(r"C:\GitHub\MyExplorer\third_party\blur-engine-reference");
-        let cfg = ref_dir.join("config.ini");
-        let dll = ref_dir.join("ExplorerBlurMica.dll");
-        if cfg.is_file() {
-            crate::startup::log(format!("backdrop: found reference config at {}", cfg.display()));
-        }
-        if dll.is_file() {
-            let wide = to_wide_null(&dll);
-            unsafe {
-                let handle = LoadLibraryW(wide.as_ptr());
-                crate::startup::log(format!(
-                    "backdrop: probed {} (loaded={})",
-                    dll.display(),
-                    !handle.is_null()
-                ));
-            }
-        }
-    }
-
-    pub fn apply(mode: MaterialMode, dark: bool) {
-        probe_blur_engine_reference(mode);
-        unsafe {
-            let hwnd = GetForegroundWindow();
-            if hwnd.is_null() {
-                return;
-            }
-            let dark_val: i32 = if dark { 1 } else { 0 };
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                (&dark_val as *const i32).cast(),
-                size_of::<i32>() as u32,
-            );
-            let backdrop_type: i32 = match mode {
-                MaterialMode::Solid => DWMSBT_NONE,
-                MaterialMode::Glass => DWMSBT_MAINWINDOW,
-                MaterialMode::Acrylic => DWMSBT_TRANSIENTWINDOW,
-            };
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_SYSTEMBACKDROP_TYPE,
-                (&backdrop_type as *const i32).cast(),
-                size_of::<i32>() as u32,
-            );
-        }
-    }
-}
-
 pub struct Clip {
     pub paths: Vec<PathBuf>,
     pub cut: bool,
@@ -397,9 +296,14 @@ impl App {
         app.apply_theme(ctx);
         crate::startup::log("App::new: base application state and theme initialized");
 
-        let startup_path = start.map(|p| util::expand_user_path(&p.to_string_lossy()));
+        let start_this_pc = start.as_deref() == Some(Path::new("::thispc"));
+        let startup_path = start
+            .filter(|_| !start_this_pc)
+            .map(|p| util::expand_user_path(&p.to_string_lossy()));
         let mut locs: Vec<Location> = Vec::new();
-        if startup_path.is_none() && app.s.restore_tabs {
+        if start_this_pc {
+            locs.push(Location::ThisPc);
+        } else if startup_path.is_none() && app.s.restore_tabs {
             for k in &app.s.tabs {
                 locs.push(Location::from_key(k));
             }
@@ -621,8 +525,6 @@ impl App {
                 self.pal.outline_variant = tint(self.pal.outline_variant);
             }
         }
-        #[cfg(windows)]
-        backdrop::apply(self.s.material, dark);
         theme::apply(ctx, &self.pal, self.s.corner_style);
         ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
         theme::apply(ctx, &self.pal, self.s.corner_style);
@@ -1666,6 +1568,7 @@ impl App {
             Cmd::AnalyzeFolder(root) => self.start_disk_analysis(root),
             Cmd::NativeMenu(paths) => {
                 if !paths.is_empty() {
+                    egui::Popup::close_all(ctx);
                     if let Err(e) = crate::platform::show_native_context_menu(&paths) {
                         self.error(t("Error"), e);
                     }

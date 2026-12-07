@@ -52,6 +52,10 @@ pub fn t(s: &'static str) -> &'static str {
 
 const FR: &[(&str, &str)] = &[
     ("Analyze folder", "Analyser le dossier"),
+    ("Analyze disk", "Analyser le disque"),
+    ("Analyze drive", "Analyser le lecteur"),
+    ("Scan", "Analyser"),
+    ("No available drives", "Aucun lecteur disponible"),
     ("Disk analysis", "Analyse du disque"),
     ("Scanning", "Analyse en cours"),
     ("Largest files", "Fichiers les plus volumineux"),
@@ -113,6 +117,9 @@ const FR: &[(&str, &str)] = &[
     ("Open in Terminal", "Ouvrir dans le Terminal"),
     ("Run as administrator", "Exécuter en tant qu'administrateur"),
     ("Copy as path", "Copier en tant que chemin d'accès"),
+    ("Copy address", "Copier l’adresse"),
+    ("Paste address", "Coller l’adresse"),
+    ("Could not read the clipboard", "Impossible de lire le presse-papiers"),
     ("Properties", "Propriétés"),
     ("Pin to Quick access", "Épingler dans Accès rapide"),
     ("Unpin from Quick access", "Désépingler d'Accès rapide"),
