@@ -1,123 +1,68 @@
-//! User interface (egui) with a Material 3 look and the Windows 11 Explorer layout.
+//! Operating system integration. Windows gets the native shell behaviour
+//! (ShellExecute, native "Open with" / "Properties" dialogs, CF_HDROP clipboard,
+//! shell thumbnails and icons); other platforms get reasonable fallbacks.
 
-pub mod compressdlg;
-pub mod content;
-pub mod dialogs;
-pub mod favbar;
-pub mod findbar;
-pub mod fonts;
-pub mod icons;
-pub mod menus;
-pub mod navpane;
-pub mod options;
-pub mod pages;
-pub mod searchpanel;
-pub mod palette;
-pub mod sidepane;
-pub mod splitview;
-pub mod statusbar;
-pub mod textrender;
-pub mod theme;
-pub mod titlebar;
-pub mod toolbar;
-pub mod widgets;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use self::windows::*;
 
-use crate::app::App;
-use egui::{Rect, CentralPanel, Frame, Margin, Panel, Ui};
+#[cfg(not(windows))]
+mod unix;
+#[cfg(not(windows))]
+pub use self::unix::*;
 
-pub fn root(app: &mut App, ui: &mut Ui) {
-    let p = app.pal;
-    Panel::top("titlebar")
-        .exact_size(titlebar::HEIGHT)
-        .frame(Frame::NONE)
-        .show_separator_line(false)
-        .resizable(false)
-        .show(ui, |ui| titlebar::show(app, ui));
-    Panel::top("address")
-        .exact_size(toolbar::ADDRESS_HEIGHT)
-        .frame(Frame::NONE)
-        .show_separator_line(false)
-        .resizable(false)
-        .show(ui, |ui| toolbar::address_row(app, ui));
-    Panel::top("commands")
-        .exact_size(toolbar::COMMAND_HEIGHT)
-        .frame(Frame::NONE)
-        .show_separator_line(false)
-        .resizable(false)
-        .show(ui, |ui| toolbar::command_bar(app, ui));
-    if app.s.show_status_bar {
-        Panel::bottom("status")
-            .exact_size(statusbar::HEIGHT)
-            .frame(Frame::NONE)
-            .show_separator_line(false)
-            .resizable(false)
-            .show(ui, |ui| statusbar::show(app, ui));
+use std::collections::HashMap;
+use std::sync::OnceLock;
+use parking_lot::Mutex;
+
+/// Type description for an extension ("Text Document", "JPEG image"...), cached.
+pub fn type_name(ext: &str) -> String {
+    static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(s) = cache.lock().get(ext) {
+        return s.clone();
     }
-    if app.s.nav_pane {
-        let r = Panel::left("nav")
-            .resizable(true)
-            .default_size(app.s.nav_width)
-            .size_range(150.0..=520.0)
-            .frame(Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: 6, bottom: 0 }))
-            .show_separator_line(false)
-            .show(ui, |ui| navpane::show(app, ui));
-        let w = r.response.rect.width();
-        if (w - app.s.nav_width).abs() > 1.0 && ui.input(|i| i.pointer.any_released()) {
-            app.s.nav_width = w;
-            app.save_settings();
-        }
-    }
-    if app.s.preview_pane || app.s.details_pane {
-        let r = Panel::right("sidepane")
-            .resizable(true)
-            .default_size(app.s.pane_width)
-            .size_range(200.0..=900.0)
-            .frame(Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 8, top: 8, bottom: 0 }))
-            .show_separator_line(false)
-            .show(ui, |ui| sidepane::show(app, ui));
-        let w = r.response.rect.width();
-        if (w - app.s.pane_width).abs() > 1.0 && ui.input(|i| i.pointer.any_released()) {
-            app.s.pane_width = w;
-            app.save_settings();
-        }
-    }
-    let right = if app.s.preview_pane || app.s.details_pane { 6 } else { 10 };
-    CentralPanel::default()
-        .frame(Frame::NONE.fill(app.pal.bg).inner_margin(Margin {
-            left: if app.s.nav_pane { 4 } else { 10 },
-            right,
-            top: 8,
-            bottom: 0,
-        }))
-        .show(ui, |ui| {
-            let r = ui.max_rect();
-            ui.painter().rect_filled(r, widgets::ui_radius(18), p.card);
-            ui.painter().rect_stroke(r, widgets::ui_radius(18), egui::Stroke::new(1.0, p.outline_variant.gamma_multiply(0.65)), egui::StrokeKind::Inside);
-            // Reserve a visible gutter around the rounded card. Row selections
-            // and editor surfaces are clipped to this inner rectangle rather
-            // than painting square ends over the card's curved corners.
-            let mut inner = r.shrink2(egui::vec2(8.0, 8.0));
-            // Search results: options and deep search progress above the view.
-            let splitting = app.s.split_mode != crate::settings::SplitMode::Off;
-            let sp_h = if splitting { 0.0 } else { searchpanel::height(app) };
-            if sp_h > 0.0 {
-                let pr = Rect::from_min_size(inner.min, egui::vec2(inner.width(), sp_h));
-                searchpanel::show(app, ui, pr);
-                ui.painter().hline(pr.x_range().shrink(12.0), pr.max.y - 0.5, egui::Stroke::new(1.0, p.outline_variant));
-                inner.min.y += sp_h;
-            }
-            if splitting {
-                splitview::show(app, ui, inner);
+    let name = native_type_name(ext).unwrap_or_else(|| fallback_type_name(ext));
+    cache.lock().insert(ext.to_string(), name.clone());
+    name
+}
+
+fn fallback_type_name(ext: &str) -> String {
+    use crate::i18n::{lang, Lang};
+    let fr = lang() == Lang::Fr;
+    let known: Option<(&str, &str)> = match ext {
+        "txt" => Some(("Text Document", "Document texte")),
+        "jpg" | "jpeg" | "jfif" => Some(("JPEG image", "Image JPEG")),
+        "png" => Some(("PNG image", "Image PNG")),
+        "gif" => Some(("GIF image", "Image GIF")),
+        "bmp" => Some(("BMP image", "Image BMP")),
+        "webp" => Some(("WebP image", "Image WebP")),
+        "svg" => Some(("SVG document", "Document SVG")),
+        "pdf" => Some(("PDF document", "Document PDF")),
+        "zip" => Some(("Compressed (zipped) Folder", "Dossier compressé")),
+        "exe" => Some(("Application", "Application")),
+        "mp3" => Some(("MP3 audio", "Audio MP3")),
+        "mp4" => Some(("MP4 video", "Vidéo MP4")),
+        "docx" | "doc" => Some(("Microsoft Word Document", "Document Microsoft Word")),
+        "xlsx" | "xls" => Some(("Microsoft Excel Worksheet", "Feuille de calcul Microsoft Excel")),
+        "pptx" | "ppt" => Some(("Microsoft PowerPoint Presentation", "Présentation Microsoft PowerPoint")),
+        "lnk" => Some(("Shortcut", "Raccourci")),
+        "md" => Some(("Markdown document", "Document Markdown")),
+        "rs" => Some(("Rust source file", "Fichier source Rust")),
+        "json" => Some(("JSON file", "Fichier JSON")),
+        "html" | "htm" => Some(("HTML document", "Document HTML")),
+        _ => None,
+    };
+    match known {
+        Some((en, f)) => if fr { f } else { en }.to_string(),
+        None if ext.is_empty() => crate::i18n::t("File").to_string(),
+        None => {
+            if fr {
+                format!("Fichier {}", ext.to_uppercase())
             } else {
-                let mut child = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(inner)
-                        .layout(egui::Layout::top_down(egui::Align::Min)),
-                );
-                child.set_clip_rect(r.shrink(8.0));
-                content::ctrl_wheel(app, &child);
-                content::show(app, &mut child);
-                findbar::show(app, ui.ctx(), r);
+                format!("{} File", ext.to_uppercase())
             }
-        });
+        }
+    }
 }
