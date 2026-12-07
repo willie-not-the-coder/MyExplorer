@@ -1041,21 +1041,17 @@ pub fn has_native_drag() -> bool {
 /// target accepted it.
 pub fn start_native_drag(paths: &[PathBuf]) -> bool {
     use std::sync::atomic::AtomicI32;
-    use windows::core::{
-        GUID, HRESULT, IUnknown_Vtbl, Interface, BOOL,
-    };
+    use windows::core::{GUID, HRESULT, IUnknown_Vtbl, Interface, BOOL};
     use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP};
     use windows::Win32::System::Com::{
         CoInitializeEx, IDataObject, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
     };
     use windows::Win32::System::Ole::{
-        IDropSource, IDropSource_Vtbl, OleUninitialize, DROPEFFECT, DROPEFFECT_COPY,
+        IDropSource, IDropSource_Vtbl, OleInitialize, OleUninitialize, DROPEFFECT, DROPEFFECT_COPY,
         DROPEFFECT_LINK, DROPEFFECT_MOVE,
     };
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-    use windows::Win32::UI::Shell::{
-        ILCreateFromPathW, ILFree, OleInitialize, SHCreateDataObject, SHDoDragDrop,
-    };
+    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHCreateDataObject, SHDoDragDrop};
 
     const DRAGDROP_S_USEDEFAULTCURSORS: HRESULT = HRESULT(0x0004_0100_u32 as i32);
 
@@ -1071,8 +1067,8 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
             AddRef: shell_drop_source_add_ref,
             Release: shell_drop_source_release,
         },
-        QueryContinueDrag: shell_drop_source_query_continue_drag,
-        GiveFeedback: shell_drop_source_give_feedback,
+        QueryContinueDrag: shell_drop_source_query_continue_drag as usize,
+        GiveFeedback: shell_drop_source_give_feedback as usize,
     };
 
     unsafe extern "system" fn shell_drop_source_query_interface(
