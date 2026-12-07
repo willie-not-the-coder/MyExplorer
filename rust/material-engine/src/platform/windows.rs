@@ -1067,7 +1067,7 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
             AddRef: shell_drop_source_add_ref,
             Release: shell_drop_source_release,
         },
-        QueryContinueDrag: shell_drop_source_query_continue_drag as usize,
+        QueryContinueDrag: shell_drop_source_query_continue_drag,
         GiveFeedback: shell_drop_source_give_feedback,
     };
 
