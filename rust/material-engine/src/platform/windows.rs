@@ -1040,35 +1040,106 @@ pub fn has_native_drag() -> bool {
 /// windows accept the files. Blocks until the drop; returns true if the
 /// target accepted it.
 pub fn start_native_drag(paths: &[PathBuf]) -> bool {
-    use windows::core::{implement, Interface, IUnknown};
-    use windows::Win32::Foundation::{BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, E_UNEXPECTED, POINT, S_OK};
+    use std::sync::atomic::AtomicI32;
+    use windows::core::{
+        GUID, HRESULT, IUnknown_Vtbl, Interface, BOOL,
+    };
+    use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP};
     use windows::Win32::System::Com::{
-        CoInitializeEx, IDataObject, OleInitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+        CoInitializeEx, IDataObject, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
     };
     use windows::Win32::System::Ole::{
-        IDropSource, IDropSource_Impl, OleUninitialize, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
+        IDropSource, IDropSource_Vtbl, OleUninitialize, DROPEFFECT, DROPEFFECT_COPY,
+        DROPEFFECT_LINK, DROPEFFECT_MOVE,
     };
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHCreateDataObject, SHDoDragDrop};
+    use windows::Win32::UI::Shell::{
+        ILCreateFromPathW, ILFree, OleInitialize, SHCreateDataObject, SHDoDragDrop,
+    };
 
-    #[implement(IDropSource)]
-    struct ShellDropSource;
+    const DRAGDROP_S_USEDEFAULTCURSORS: HRESULT = HRESULT(0x0004_0100_u32 as i32);
 
-    impl IDropSource_Impl for ShellDropSource_Impl {
-        fn QueryContinueDrag(&self, fescapepressed: BOOL, grfkeystate: u32) -> windows::core::Result<()> {
-            if fescapepressed.as_bool() {
-                return Err(DRAGDROP_S_CANCEL.into());
-            }
-            // Left mouse button (MK_LBUTTON = 0x0001) released -> complete drop.
-            if (grfkeystate & 0x0001) == 0 {
-                return Err(DRAGDROP_S_DROP.into());
-            }
-            Ok(())
+    #[repr(C)]
+    struct ShellDropSource {
+        vtable: *const IDropSource_Vtbl,
+        ref_count: AtomicI32,
+    }
+
+    static DROP_SOURCE_VTABLE: IDropSource_Vtbl = IDropSource_Vtbl {
+        base__: IUnknown_Vtbl {
+            QueryInterface: shell_drop_source_query_interface,
+            AddRef: shell_drop_source_add_ref,
+            Release: shell_drop_source_release,
+        },
+        QueryContinueDrag: shell_drop_source_query_continue_drag,
+        GiveFeedback: shell_drop_source_give_feedback,
+    };
+
+    unsafe extern "system" fn shell_drop_source_query_interface(
+        this: *mut core::ffi::c_void,
+        iid: *const GUID,
+        out: *mut *mut core::ffi::c_void,
+    ) -> HRESULT {
+        if out.is_null() {
+            return windows::Win32::Foundation::E_POINTER;
         }
-
-        fn GiveFeedback(&self, _dweffect: DROPEFFECT) -> windows::core::Result<()> {
-            Err(windows::core::Error::from(windows::Win32::Foundation::HRESULT(0x00040100_u32 as i32))) // DRAGDROP_S_USEDEFAULTCURSORS
+        unsafe {
+            if iid.is_null() {
+                *out = std::ptr::null_mut();
+                return windows::Win32::Foundation::E_INVALIDARG;
+            }
+            let target = &*iid;
+            if *target == IDropSource::IID || *target == windows::core::IUnknown::IID {
+                *out = this;
+                shell_drop_source_add_ref(this);
+                windows::Win32::Foundation::S_OK
+            } else {
+                *out = std::ptr::null_mut();
+                windows::Win32::Foundation::E_NOINTERFACE
+            }
         }
+    }
+
+    unsafe extern "system" fn shell_drop_source_add_ref(this: *mut core::ffi::c_void) -> u32 {
+        unsafe {
+            let obj = &*(this as *const ShellDropSource);
+            (obj.ref_count.fetch_add(1, Ordering::Relaxed) + 1) as u32
+        }
+    }
+
+    unsafe extern "system" fn shell_drop_source_release(this: *mut core::ffi::c_void) -> u32 {
+        unsafe {
+            let obj = &*(this as *const ShellDropSource);
+            let prev = obj.ref_count.fetch_sub(1, Ordering::AcqRel);
+            if prev == 1 {
+                let _ = Box::from_raw(this as *mut ShellDropSource);
+                0
+            } else {
+                (prev - 1) as u32
+            }
+        }
+    }
+
+    unsafe extern "system" fn shell_drop_source_query_continue_drag(
+        _this: *mut core::ffi::c_void,
+        fescapepressed: BOOL,
+        grfkeystate: u32,
+    ) -> HRESULT {
+        if fescapepressed.as_bool() {
+            return DRAGDROP_S_CANCEL;
+        }
+        // Left mouse button (MK_LBUTTON = 0x0001) released -> complete drop.
+        if (grfkeystate & 0x0001) == 0 {
+            return DRAGDROP_S_DROP;
+        }
+        windows::Win32::Foundation::S_OK
+    }
+
+    unsafe extern "system" fn shell_drop_source_give_feedback(
+        _this: *mut core::ffi::c_void,
+        _dweffect: DROPEFFECT,
+    ) -> HRESULT {
+        DRAGDROP_S_USEDEFAULTCURSORS
     }
 
     unsafe {
@@ -1097,7 +1168,11 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
         let consts: Vec<*const ITEMIDLIST> = pidls.iter().map(|p| *p as *const ITEMIDLIST).collect();
         let data: windows::core::Result<IDataObject> =
             SHCreateDataObject(None, Some(&consts), None::<&IDataObject>);
-        let drop_source: IDropSource = ShellDropSource.into();
+        let drop_ptr = Box::into_raw(Box::new(ShellDropSource {
+            vtable: &DROP_SOURCE_VTABLE,
+            ref_count: AtomicI32::new(1),
+        }));
+        let drop_source: IDropSource = IDropSource::from_raw(drop_ptr as *mut core::ffi::c_void);
         let hwnd = MAIN_HWND.load(Ordering::Relaxed);
         let owner = (hwnd != 0).then_some(HWND(hwnd as *mut core::ffi::c_void));
 
@@ -1107,14 +1182,7 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
                 // Ensure cursor position is initialized before modal OLE drag loop.
                 let mut pt = POINT::default();
                 let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
-                let _ = IUnknown::from(&d);
-                SHDoDragDrop(
-                    owner,
-                    &d,
-                    Some(&drop_source),
-                    effect,
-                )
-                .map(|eff| {
+                SHDoDragDrop(owner, &d, Some(&drop_source), effect).map(|eff| {
                     effect = eff;
                     eff
                 })
@@ -1122,6 +1190,7 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
             Err(e) => Err(e),
         };
 
+        drop(drop_source);
         for p in pidls {
             ILFree(Some(p as *const ITEMIDLIST));
         }
