@@ -1059,16 +1059,6 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
         ref_count: AtomicU32,
     }
 
-    static DROP_SOURCE_VTABLE: IDropSource_Vtbl = IDropSource_Vtbl {
-        base__: IUnknown_Vtbl {
-            QueryInterface: shell_drop_source_query_interface,
-            AddRef: shell_drop_source_add_ref,
-            Release: shell_drop_source_release,
-        },
-        QueryContinueDrag: shell_drop_source_query_continue_drag as usize,
-        GiveFeedback: shell_drop_source_give_feedback,
-    };
-
     unsafe extern "system" fn shell_drop_source_query_interface(
         this: *mut core::ffi::c_void,
         iid: *const GUID,
@@ -1136,6 +1126,18 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
         DRAGDROP_S_USEDEFAULTCURSORS
     }
 
+    static DROP_SOURCE_VTABLE: std::sync::OnceLock<IDropSource_Vtbl> =
+        std::sync::OnceLock::new();
+    let drop_source_vtable = DROP_SOURCE_VTABLE.get_or_init(|| IDropSource_Vtbl {
+        base__: IUnknown_Vtbl {
+            QueryInterface: shell_drop_source_query_interface,
+            AddRef: shell_drop_source_add_ref,
+            Release: shell_drop_source_release,
+        },
+        QueryContinueDrag: shell_drop_source_query_continue_drag as usize,
+        GiveFeedback: shell_drop_source_give_feedback,
+    });
+
     unsafe {
         if OleInitialize(None).is_err() {
             return false;
@@ -1175,7 +1177,7 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
         let data: windows::core::Result<IDataObject> =
             SHCreateDataObject(None, Some(&consts), None::<&IDataObject>);
         let drop_ptr = Box::into_raw(Box::new(ShellDropSource {
-            vtable: &DROP_SOURCE_VTABLE,
+            vtable: drop_source_vtable,
             ref_count: AtomicU32::new(1),
         }));
         let drop_source: IDropSource = IDropSource::from_raw(drop_ptr as *mut core::ffi::c_void);
