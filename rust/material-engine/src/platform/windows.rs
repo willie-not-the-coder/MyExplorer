@@ -2,17 +2,17 @@
 
 use crate::model::{DriveInfo, DriveKind, ATTR_HIDDEN, ATTR_OFFLINE, ATTR_READONLY, ATTR_SYSTEM};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicIsize, Ordering};
 use std::fs::Metadata;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::core::{s, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
+    CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BI_RGB, BITMAP, BITMAPINFO,
+    BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
 };
 use windows::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
@@ -130,10 +130,17 @@ fn shell_execute(path: &Path, verb: Option<&str>, params: Option<&str>) -> Resul
         let dir = path.parent().map(|p| wide(p.as_os_str()));
         let mut info = SHELLEXECUTEINFOW {
             cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_NOASYNC | if verb == Some("properties") { SEE_MASK_INVOKEIDLIST } else { 0 },
+            fMask: SEE_MASK_NOASYNC
+                | if verb == Some("properties") {
+                    SEE_MASK_INVOKEIDLIST
+                } else {
+                    0
+                },
             lpVerb: verb_w.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
             lpFile: PCWSTR(file.as_ptr()),
-            lpParameters: params_w.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
+            lpParameters: params_w
+                .as_ref()
+                .map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
             lpDirectory: dir.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
             nShow: SW_SHOWNORMAL.0,
             ..Default::default()
@@ -508,7 +515,11 @@ pub fn accent_color() -> Option<[u8; 3]> {
             Some(&mut size),
         );
         if r.is_ok() {
-            Some([(val & 0xff) as u8, ((val >> 8) & 0xff) as u8, ((val >> 16) & 0xff) as u8])
+            Some([
+                (val & 0xff) as u8,
+                ((val >> 8) & 0xff) as u8,
+                ((val >> 16) & 0xff) as u8,
+            ])
         } else {
             None
         }
@@ -565,7 +576,8 @@ pub fn set_main_window(hwnd: isize) {
     // Borderless window: ask DWM for Windows 11 rounded corners and the
     // native drop shadow (errors are ignored on older Windows versions).
     use windows::Win32::Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_ROUND,
     };
     use windows::Win32::UI::Controls::MARGINS;
     let h = HWND(hwnd as *mut core::ffi::c_void);
@@ -610,9 +622,14 @@ pub fn apply_window_appearance(
     corners: crate::settings::CornerStyle,
     dark: bool,
 ) {
-    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND};
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND,
+        DWMWCP_ROUND,
+    };
     let raw = MAIN_HWND.load(Ordering::Relaxed);
-    if raw == 0 { return; }
+    if raw == 0 {
+        return;
+    }
     let hwnd = HWND(raw as *mut core::ffi::c_void);
     unsafe {
         // Solid is the stable opaque HWND path; it needs only the documented
@@ -621,11 +638,24 @@ pub fn apply_window_appearance(
         if material != crate::settings::MaterialMode::Solid {
             let (state, alpha, rgb) = match material {
                 crate::settings::MaterialMode::Solid => unreachable!(),
-                crate::settings::MaterialMode::Glass => (3, if dark { 120 } else { 200 }, if dark { 0x000000u32 } else { 0xFFFFFFu32 }),
-                crate::settings::MaterialMode::Acrylic => (4, if dark { 120 } else { 200 }, if dark { 0x000000u32 } else { 0xFFFFFFu32 }),
+                crate::settings::MaterialMode::Glass => (
+                    3,
+                    if dark { 120 } else { 200 },
+                    if dark { 0x000000u32 } else { 0xFFFFFFu32 },
+                ),
+                crate::settings::MaterialMode::Acrylic => (
+                    4,
+                    if dark { 120 } else { 200 },
+                    if dark { 0x000000u32 } else { 0xFFFFFFu32 },
+                ),
             };
             let color = (alpha << 24) | ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
-            let mut policy = AccentPolicy { accent_state: state, accent_flags: 2, gradient_color: color, animation_id: 0 };
+            let mut policy = AccentPolicy {
+                accent_state: state,
+                accent_flags: 2,
+                gradient_color: color,
+                animation_id: 0,
+            };
             let mut data = WindowCompositionAttributeData {
                 attribute: 19, // WCA_ACCENT_POLICY
                 data: &mut policy as *mut _ as *mut core::ffi::c_void,
@@ -633,9 +663,15 @@ pub fn apply_window_appearance(
             };
             // This API is exported by user32.dll but has no import-library entry.
             // Resolve it dynamically so MinGW/MSVC linkers do not fail at link time.
-            if let Ok(module) = windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR(HSTRING::from("user32.dll").as_ptr())) {
-                if let Some(raw) = windows::Win32::System::LibraryLoader::GetProcAddress(module, s!("SetWindowCompositionAttribute")) {
-                    type SetWindowCompositionAttributeFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> i32;
+            if let Ok(module) = windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR(
+                HSTRING::from("user32.dll").as_ptr(),
+            )) {
+                if let Some(raw) = windows::Win32::System::LibraryLoader::GetProcAddress(
+                    module,
+                    s!("SetWindowCompositionAttribute"),
+                ) {
+                    type SetWindowCompositionAttributeFn =
+                        unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> i32;
                     let call: SetWindowCompositionAttributeFn = std::mem::transmute(raw);
                     let _ = call(hwnd, &mut data);
                 }
@@ -664,17 +700,34 @@ pub fn send_to_bluetooth(_paths: &[PathBuf]) -> Result<(), String> {
 }
 
 pub fn create_desktop_shortcuts(paths: &[PathBuf]) -> Result<usize, String> {
-    if paths.is_empty() { return Ok(0); }
+    if paths.is_empty() {
+        return Ok(0);
+    }
     // Pass targets as distinct process arguments (no string interpolation of
     // user paths into PowerShell code) and let WScript.Shell create .lnk files.
     let script = r#"$ErrorActionPreference='Stop'; $desk=[Environment]::GetFolderPath('Desktop'); $ws=New-Object -ComObject WScript.Shell; foreach($target in $args){ if([string]::IsNullOrWhiteSpace($target)){continue}; $name=[IO.Path]::GetFileName($target.TrimEnd('\','/')); if([string]::IsNullOrWhiteSpace($name)){$name='Shortcut'}; $out=Join-Path $desk ($name+'.lnk'); $n=2; while(Test-Path -LiteralPath $out){$out=Join-Path $desk (('{0} ({1}).lnk' -f $name,$n));$n++}; $sc=$ws.CreateShortcut($out); $sc.TargetPath=$target; $sc.WorkingDirectory=[IO.Path]::GetDirectoryName($target); $sc.Save() }"#;
     let mut cmd = std::process::Command::new("powershell.exe");
-    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]);
-    for path in paths { cmd.arg(path); }
-    let output = cmd.output().map_err(|e| format!("Could not start the shortcut creator: {e}"))?;
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        script,
+    ]);
+    for path in paths {
+        cmd.arg(path);
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Could not start the shortcut creator: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if stderr.is_empty() { format!("Shortcut creation exited with {}", output.status) } else { stderr });
+        return Err(if stderr.is_empty() {
+            format!("Shortcut creation exited with {}", output.status)
+        } else {
+            stderr
+        });
     }
     Ok(paths.len())
 }
@@ -711,16 +764,27 @@ pub fn show_native_context_menu(paths: &[PathBuf]) -> Result<(), String> {
         }
         let result = (|| -> windows::core::Result<()> {
             if pidls.is_empty() {
-                return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL));
+                return Err(windows::core::Error::from_hresult(
+                    windows::Win32::Foundation::E_FAIL,
+                ));
             }
             let list: Vec<*const ITEMIDLIST> = pidls.iter().map(|p| *p as *const ITEMIDLIST).collect();
             let array: IShellItemArray = SHCreateShellItemArrayFromIDLists(&list)?;
             let cm: IContextMenu = array.BindToHandler(None, &BHID_SFUIObject)?;
             let menu = CreatePopupMenu()?;
-            cm.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL | CMF_EXPLORE).ok()?;
+            cm.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL | CMF_EXPLORE)
+                .ok()?;
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
-            let cmd = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, pt.x, pt.y, hwnd, None).0;
+            let cmd = TrackPopupMenuEx(
+                menu,
+                (TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
+                pt.x,
+                pt.y,
+                hwnd,
+                None,
+            )
+            .0;
             if cmd > 0 {
                 let id = (cmd - 1) as usize;
                 let info = CMINVOKECOMMANDINFOEX {
@@ -747,7 +811,9 @@ pub fn show_native_context_menu(paths: &[PathBuf]) -> Result<(), String> {
 
 /// Lowers CPU and I/O priority of the calling thread (background indexing).
 pub fn background_thread_priority() {
-    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+    };
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
     }
@@ -765,7 +831,9 @@ pub fn explorer_pinned_items() -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
     use windows::core::Interface;
     use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::UI::Shell::PropertiesSystem::PSGetPropertyKeyFromName;
-    use windows::Win32::UI::Shell::{IEnumShellItems, IShellItem, IShellItem2, BHID_EnumItems, SIGDN_FILESYSPATH};
+    use windows::Win32::UI::Shell::{
+        IEnumShellItems, IShellItem, IShellItem2, BHID_EnumItems, SIGDN_FILESYSPATH,
+    };
     init_com_for_thread();
     unsafe {
         let home: IShellItem = SHCreateItemFromParsingName(
@@ -777,7 +845,8 @@ pub fn explorer_pinned_items() -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
             .BindToHandler(None, &BHID_EnumItems)
             .map_err(|e| e.message().to_string())?;
         let mut key = PROPERTYKEY::default();
-        let has_pin_key = PSGetPropertyKeyFromName(windows::core::w!("System.Home.IsPinned"), &mut key).is_ok();
+        let has_pin_key =
+            PSGetPropertyKeyFromName(windows::core::w!("System.Home.IsPinned"), &mut key).is_ok();
         let (mut folders, mut files) = (Vec::new(), Vec::new());
         loop {
             let mut batch: [Option<IShellItem>; 1] = [None];
@@ -785,8 +854,12 @@ pub fn explorer_pinned_items() -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
             if items.Next(&mut batch, Some(&mut fetched)).is_err() || fetched == 0 {
                 break;
             }
-            let Some(item) = batch[0].take() else { break };
-            let Ok(pw) = item.GetDisplayName(SIGDN_FILESYSPATH) else { continue };
+            let Some(item) = batch[0].take() else {
+                break;
+            };
+            let Ok(pw) = item.GetDisplayName(SIGDN_FILESYSPATH) else {
+                continue;
+            };
             let path = PathBuf::from(pw.to_string().unwrap_or_default());
             windows::Win32::System::Com::CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));
             if path.as_os_str().is_empty() {
@@ -829,9 +902,12 @@ pub fn shell_transfer(srcs: &[PathBuf], dest: &Path, is_move: bool) -> Result<()
     };
     init_com_for_thread();
     unsafe {
-        let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL).map_err(|e| e.message().to_string())?;
-        op.SetOperationFlags(FILEOPERATION_FLAGS(FOF_ALLOWUNDO.0 | FOF_NOCONFIRMMKDIR.0 | FOFX_ADDUNDORECORD.0))
+        let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)
             .map_err(|e| e.message().to_string())?;
+        op.SetOperationFlags(FILEOPERATION_FLAGS(
+            FOF_ALLOWUNDO.0 | FOF_NOCONFIRMMKDIR.0 | FOFX_ADDUNDORECORD.0,
+        ))
+        .map_err(|e| e.message().to_string())?;
         let hwnd = MAIN_HWND.load(Ordering::Relaxed);
         if hwnd != 0 {
             let _ = op.SetOwnerWindow(HWND(hwnd as *mut core::ffi::c_void));
@@ -849,7 +925,10 @@ pub fn shell_transfer(srcs: &[PathBuf], dest: &Path, is_move: bool) -> Result<()
             r.map_err(|e| e.message().to_string())?;
         }
         op.PerformOperations().map_err(|e| e.message().to_string())?;
-        if op.GetAnyOperationsAborted().map(|b| b.as_bool()).unwrap_or(false) {
+        if op.GetAnyOperationsAborted()
+            .map(|b| b.as_bool())
+            .unwrap_or(false)
+        {
             return Err(crate::i18n::t("The operation was cancelled.").to_string());
         }
         Ok(())
@@ -863,7 +942,9 @@ pub fn has_folder_picker() -> bool {
 /// Native "select folder" dialog (IFileOpenDialog with FOS_PICKFOLDERS).
 pub fn pick_folder(title: &str) -> Option<PathBuf> {
     use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
-    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
     unsafe {
         init_com_for_thread();
         let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -872,7 +953,7 @@ pub fn pick_folder(title: &str) -> Option<PathBuf> {
         let _ = dlg.SetTitle(&HSTRING::from(title));
         let hwnd = MAIN_HWND.load(Ordering::Relaxed);
         let owner = (hwnd != 0).then_some(HWND(hwnd as *mut core::ffi::c_void));
-        dlg.Show(owner).ok()?; // cancelled → Err
+        dlg.Show(owner).ok()?; // cancelled -> Err
         let item = dlg.GetResult().ok()?;
         let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let path = name.to_string().ok().map(PathBuf::from);
@@ -885,16 +966,18 @@ pub fn pick_folder(title: &str) -> Option<PathBuf> {
 /// "fixed"), or a network location (mapped drive or UNC path)?
 pub fn is_external_location(path: &Path) -> bool {
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, BusType1394, BusTypeSd, BusTypeUsb, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
-        FILE_FLAGS_AND_ATTRIBUTES,
-    };
-    use windows::Win32::System::Ioctl::{
-        PropertyStandardQuery, StorageDeviceProperty, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_DEVICE_DESCRIPTOR,
-        STORAGE_PROPERTY_QUERY,
+        CreateFileW, BusType1394, BusTypeSd, BusTypeUsb, FILE_FLAGS_AND_ATTRIBUTES,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
     use windows::Win32::System::IO::DeviceIoControl;
+    use windows::Win32::System::Ioctl::{
+        PropertyStandardQuery, StorageDeviceProperty, IOCTL_STORAGE_QUERY_PROPERTY,
+        STORAGE_DEVICE_DESCRIPTOR, STORAGE_PROPERTY_QUERY,
+    };
     let s = path.to_string_lossy();
-    if s.starts_with(r"\\?\UNC\") || (s.starts_with(r"\\") && !s.starts_with(r"\\?\") && !s.starts_with(r"\\.\")) {
+    if s.starts_with(r"\\?\UNC\")
+        || (s.starts_with(r"\\") && !s.starts_with(r"\\?\") && !s.starts_with(r"\\.\"))
+    {
         return true; // \\server\share
     }
     let s = s.trim_start_matches(r"\\?\");
@@ -911,7 +994,15 @@ pub fn is_external_location(path: &Path) -> bool {
         }
         // External hard disks report "fixed": ask the storage bus type.
         let dev = HSTRING::from(format!(r"\\.\{letter}:"));
-        let Ok(h) = CreateFileW(&dev, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) else {
+        let Ok(h) = CreateFileW(
+            &dev,
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        ) else {
             return false;
         };
         let query = STORAGE_PROPERTY_QUERY {
@@ -933,7 +1024,10 @@ pub fn is_external_location(path: &Path) -> bool {
         )
         .is_ok();
         let _ = windows::Win32::Foundation::CloseHandle(h);
-        ok && (desc.BusType == BusTypeUsb || desc.BusType == BusTypeSd || desc.BusType == BusType1394 || desc.RemovableMedia)
+        ok && (desc.BusType == BusTypeUsb
+            || desc.BusType == BusTypeSd
+            || desc.BusType == BusType1394
+            || desc.RemovableMedia)
     }
 }
 
@@ -962,12 +1056,18 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
         // Absolute PIDLs relative to the desktop (no common parent needed):
         // the shell data object offers CF_HDROP, shell ID lists, file names...
         let consts: Vec<*const ITEMIDLIST> = pidls.iter().map(|p| *p as *const ITEMIDLIST).collect();
-        let data: windows::core::Result<IDataObject> = SHCreateDataObject(None, Some(&consts), None::<&IDataObject>);
+        let data: windows::core::Result<IDataObject> =
+            SHCreateDataObject(None, Some(&consts), None::<&IDataObject>);
         let hwnd = MAIN_HWND.load(Ordering::Relaxed);
         let owner = (hwnd != 0).then_some(HWND(hwnd as *mut core::ffi::c_void));
         // Default drop source and drag image provided by the shell.
         let res = match data {
-            Ok(d) => SHDoDragDrop(owner, &d, None::<&IDropSource>, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK),
+            Ok(d) => SHDoDragDrop(
+                owner,
+                &d,
+                None::<&IDropSource>,
+                DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
+            ),
             Err(e) => Err(e),
         };
         for p in pidls {
@@ -981,17 +1081,33 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
 /// 1000..2200, default 1400).
 pub fn font_smoothing() -> Option<(bool, bool, u32)> {
     use windows::Win32::UI::WindowsAndMessaging::{
-        SystemParametersInfoW, SPI_GETFONTSMOOTHING, SPI_GETFONTSMOOTHINGCONTRAST, SPI_GETFONTSMOOTHINGTYPE,
-        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        SystemParametersInfoW, SPI_GETFONTSMOOTHING, SPI_GETFONTSMOOTHINGCONTRAST,
+        SPI_GETFONTSMOOTHINGTYPE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     };
     unsafe {
         let none = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
         let mut enabled: i32 = 1;
-        SystemParametersInfoW(SPI_GETFONTSMOOTHING, 0, Some(&mut enabled as *mut _ as *mut core::ffi::c_void), none).ok()?;
+        SystemParametersInfoW(
+            SPI_GETFONTSMOOTHING,
+            0,
+            Some(&mut enabled as *mut _ as *mut core::ffi::c_void),
+            none,
+        )
+        .ok()?;
         let mut kind: u32 = 2;
-        let _ = SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0, Some(&mut kind as *mut _ as *mut core::ffi::c_void), none);
+        let _ = SystemParametersInfoW(
+            SPI_GETFONTSMOOTHINGTYPE,
+            0,
+            Some(&mut kind as *mut _ as *mut core::ffi::c_void),
+            none,
+        );
         let mut contrast: u32 = 1400;
-        let _ = SystemParametersInfoW(SPI_GETFONTSMOOTHINGCONTRAST, 0, Some(&mut contrast as *mut _ as *mut core::ffi::c_void), none);
+        let _ = SystemParametersInfoW(
+            SPI_GETFONTSMOOTHINGCONTRAST,
+            0,
+            Some(&mut contrast as *mut _ as *mut core::ffi::c_void),
+            none,
+        );
         // FE_FONTSMOOTHINGCLEARTYPE = 2
         Some((enabled != 0, kind == 2, contrast))
     }
@@ -1037,15 +1153,55 @@ fn win_err(code: windows::Win32::Foundation::WIN32_ERROR) -> String {
     windows::core::Error::from(code.to_hresult()).message().to_string()
 }
 
+pub fn is_elevated() -> bool {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut size = std::mem::size_of::<TOKEN_ELEVATION>() as u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elevation as *mut _ as *mut core::ffi::c_void),
+            size,
+            &mut size,
+        )
+        .is_ok();
+        let _ = windows::Win32::Foundation::CloseHandle(token);
+        ok && elevation.TokenIsElevated != 0
+    }
+}
+
 fn reg_set_sz(root: HKEY, subkey: &str, name: Option<&str>, value: &str) -> Result<(), String> {
     use windows::Win32::System::Registry::{RegSetKeyValueW, REG_SZ};
     let data: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
     let sub = HSTRING::from(subkey);
     let name_h = name.map(HSTRING::from);
-    let name_p = name_h.as_ref().map(|h| PCWSTR(h.as_ptr())).unwrap_or(PCWSTR::null());
+    let name_p = name_h
+        .as_ref()
+        .map(|h| PCWSTR(h.as_ptr()))
+        .unwrap_or(PCWSTR::null());
     unsafe {
-        let r = RegSetKeyValueW(root, &sub, name_p, REG_SZ.0, Some(data.as_ptr() as *const core::ffi::c_void), (data.len() * 2) as u32);
-        if r.is_ok() { Ok(()) } else { Err(format!("{subkey}: {}", win_err(r))) }
+        let r = RegSetKeyValueW(
+            root,
+            &sub,
+            name_p,
+            REG_SZ.0,
+            Some(data.as_ptr() as *const core::ffi::c_void),
+            (data.len() * 2) as u32,
+        );
+        if r.is_ok() {
+            Ok(())
+        } else {
+            Err(format!("{subkey}: {}", win_err(r)))
+        }
     }
 }
 
@@ -1053,11 +1209,22 @@ fn reg_get_sz(root: HKEY, subkey: &str, name: Option<&str>) -> Option<String> {
     use windows::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_SZ};
     let sub = HSTRING::from(subkey);
     let name_h = name.map(HSTRING::from);
-    let name_p = name_h.as_ref().map(|h| PCWSTR(h.as_ptr())).unwrap_or(PCWSTR::null());
+    let name_p = name_h
+        .as_ref()
+        .map(|h| PCWSTR(h.as_ptr()))
+        .unwrap_or(PCWSTR::null());
     unsafe {
         let mut buf = vec![0u16; 2048];
         let mut size = (buf.len() * 2) as u32;
-        let r = RegGetValueW(root, &sub, name_p, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut core::ffi::c_void), Some(&mut size));
+        let r = RegGetValueW(
+            root,
+            &sub,
+            name_p,
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
+            Some(&mut size),
+        );
         if !r.is_ok() {
             return None;
         }
@@ -1070,10 +1237,17 @@ fn reg_delete_value(root: HKEY, subkey: &str, name: Option<&str>) -> Result<(), 
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
     use windows::Win32::System::Registry::RegDeleteKeyValueW;
     let name_h = name.map(HSTRING::from);
-    let name_p = name_h.as_ref().map(|h| PCWSTR(h.as_ptr())).unwrap_or(PCWSTR::null());
+    let name_p = name_h
+        .as_ref()
+        .map(|h| PCWSTR(h.as_ptr()))
+        .unwrap_or(PCWSTR::null());
     unsafe {
         let r = RegDeleteKeyValueW(root, &HSTRING::from(subkey), name_p);
-        if r.is_ok() || r == ERROR_FILE_NOT_FOUND || r == ERROR_PATH_NOT_FOUND { Ok(()) } else { Err(format!("{subkey}: {}", win_err(r))) }
+        if r.is_ok() || r == ERROR_FILE_NOT_FOUND || r == ERROR_PATH_NOT_FOUND {
+            Ok(())
+        } else {
+            Err(format!("{subkey}: {}", win_err(r)))
+        }
     }
 }
 
@@ -1082,16 +1256,25 @@ fn reg_delete_tree(root: HKEY, subkey: &str) -> Result<(), String> {
     use windows::Win32::System::Registry::RegDeleteTreeW;
     unsafe {
         let r = RegDeleteTreeW(root, &HSTRING::from(subkey));
-        if r.is_ok() || r == ERROR_FILE_NOT_FOUND || r == ERROR_PATH_NOT_FOUND { Ok(()) } else { Err(format!("{subkey}: {}", win_err(r))) }
+        if r.is_ok() || r == ERROR_FILE_NOT_FOUND || r == ERROR_PATH_NOT_FOUND {
+            Ok(())
+        } else {
+            Err(format!("{subkey}: {}", win_err(r)))
+        }
     }
 }
 
 /// Reads a string value with its type (REG_SZ or REG_EXPAND_SZ, unexpanded).
 fn reg_get_typed(root: HKEY, subkey: &str, name: Option<&str>) -> Option<(u32, String)> {
-    use windows::Win32::System::Registry::{RegGetValueW, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ};
+    use windows::Win32::System::Registry::{
+        RegGetValueW, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+    };
     let sub = HSTRING::from(subkey);
     let name_h = name.map(HSTRING::from);
-    let name_p = name_h.as_ref().map(|h| PCWSTR(h.as_ptr())).unwrap_or(PCWSTR::null());
+    let name_p = name_h
+        .as_ref()
+        .map(|h| PCWSTR(h.as_ptr()))
+        .unwrap_or(PCWSTR::null());
     unsafe {
         let mut buf = vec![0u16; 2048];
         let mut size = (buf.len() * 2) as u32;
@@ -1113,14 +1296,34 @@ fn reg_get_typed(root: HKEY, subkey: &str, name: Option<&str>) -> Option<(u32, S
     }
 }
 
-fn reg_set_typed(root: HKEY, subkey: &str, name: Option<&str>, ty: u32, value: &str) -> Result<(), String> {
+fn reg_set_typed(
+    root: HKEY,
+    subkey: &str,
+    name: Option<&str>,
+    ty: u32,
+    value: &str,
+) -> Result<(), String> {
     use windows::Win32::System::Registry::RegSetKeyValueW;
     let data: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
     let name_h = name.map(HSTRING::from);
-    let name_p = name_h.as_ref().map(|h| PCWSTR(h.as_ptr())).unwrap_or(PCWSTR::null());
+    let name_p = name_h
+        .as_ref()
+        .map(|h| PCWSTR(h.as_ptr()))
+        .unwrap_or(PCWSTR::null());
     unsafe {
-        let r = RegSetKeyValueW(root, &HSTRING::from(subkey), name_p, ty, Some(data.as_ptr() as *const core::ffi::c_void), (data.len() * 2) as u32);
-        if r.is_ok() { Ok(()) } else { Err(format!("{subkey}: {}", win_err(r))) }
+        let r = RegSetKeyValueW(
+            root,
+            &HSTRING::from(subkey),
+            name_p,
+            ty,
+            Some(data.as_ptr() as *const core::ffi::c_void),
+            (data.len() * 2) as u32,
+        );
+        if r.is_ok() {
+            Ok(())
+        } else {
+            Err(format!("{subkey}: {}", win_err(r)))
+        }
     }
 }
 
@@ -1151,7 +1354,11 @@ fn registered_exe(root: HKEY) -> Option<PathBuf> {
     if reg_get_sz(root, r"Software\Classes\Directory\shell", None).as_deref() != Some(DFM_VERB) {
         return None;
     }
-    let cmd = reg_get_sz(root, &format!(r"Software\Classes\Directory\shell\{DFM_VERB}\command"), None)?;
+    let cmd = reg_get_sz(
+        root,
+        &format!(r"Software\Classes\Directory\shell\{DFM_VERB}\command"),
+        None,
+    )?;
     let exe = cmd.trim().strip_prefix('"')?.split('"').next()?.to_string();
     Some(PathBuf::from(exe))
 }
@@ -1170,15 +1377,26 @@ pub fn default_file_manager_exe() -> Option<PathBuf> {
 }
 
 /// Registers `exe` as the file manager in `scope` (Machine needs elevation:
-/// see [`set_default_file_manager_elevated`]).
+/// see [`run_elevated`]).
 pub fn set_default_file_manager_in(exe: &Path, scope: DefaultScope) -> Result<(), String> {
+    if scope == DefaultScope::Machine && !is_elevated() {
+        return Err(
+            "Administrator rights are required to set the default file manager for every user."
+                .into(),
+        );
+    }
     let root = root_of(scope);
     let exe = exe.to_string_lossy();
     let open = format!("\"{exe}\" \"%1\"");
     for class in ["Directory", "Drive"] {
         let base = format!(r"Software\Classes\{class}\shell");
         reg_set_sz(root, &format!(r"{base}\{DFM_VERB}"), None, "Open in MyExplorer")?;
-        reg_set_sz(root, &format!(r"{base}\{DFM_VERB}"), Some("Icon"), &format!("\"{exe}\",0"))?;
+        reg_set_sz(
+            root,
+            &format!(r"{base}\{DFM_VERB}"),
+            Some("Icon"),
+            &format!("\"{exe}\",0"),
+        )?;
         reg_set_sz(root, &format!(r"{base}\{DFM_VERB}\command"), None, &open)?;
         // Default verb of the class: double-click / "open" uses ours.
         set_with_backup(root, &base, None, DFM_VERB)?;
@@ -1198,7 +1416,14 @@ pub fn set_default_file_manager_in(exe: &Path, scope: DefaultScope) -> Result<()
 
 /// Puts back every value changed in `scope` and removes our verbs.
 pub fn restore_windows_explorer_in(scope: DefaultScope) -> Result<(), String> {
-    use windows::Win32::System::Registry::{RegCloseKey, RegEnumValueW, RegOpenKeyExW, KEY_READ, HKEY as Hk};
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY as Hk, KEY_READ,
+    };
+    if scope == DefaultScope::Machine && !is_elevated() {
+        return Err(
+            "Administrator rights are required to restore Windows Explorer for every user.".into(),
+        );
+    }
     let root = root_of(scope);
     let mut errors = Vec::new();
     // Restore the backed-up values.
@@ -1210,7 +1435,16 @@ pub fn restore_windows_explorer_in(scope: DefaultScope) -> Result<(), String> {
             loop {
                 let mut name = vec![0u16; 1024];
                 let mut name_len = name.len() as u32;
-                let r = RegEnumValueW(key, i, Some(windows::core::PWSTR(name.as_mut_ptr())), &mut name_len, None, None, None, None);
+                let r = RegEnumValueW(
+                    key,
+                    i,
+                    Some(windows::core::PWSTR(name.as_mut_ptr())),
+                    &mut name_len,
+                    None,
+                    None,
+                    None,
+                    None,
+                );
                 if !r.is_ok() {
                     break;
                 }
@@ -1228,7 +1462,10 @@ pub fn restore_windows_explorer_in(scope: DefaultScope) -> Result<(), String> {
         let name = (!name.is_empty()).then_some(name);
         let r = if prev == ABSENT {
             reg_delete_value(root, subkey, name)
-        } else if let Some((ty, v)) = prev.split_once('\u{2}').and_then(|(t, v)| t.parse::<u32>().ok().map(|t| (t, v))) {
+        } else if let Some((ty, v)) = prev
+            .split_once('\u{2}')
+            .and_then(|(t, v)| t.parse::<u32>().ok().map(|t| (t, v)))
+        {
             reg_set_typed(root, subkey, name, ty, v)
         } else {
             reg_set_sz(root, subkey, name, &prev)
@@ -1253,7 +1490,11 @@ pub fn restore_windows_explorer_in(scope: DefaultScope) -> Result<(), String> {
     // here would silently erase a pre-existing third-party handler.
     let _ = reg_delete_tree(root, BACKUP_KEY);
     notify_assoc_changed();
-    if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
 }
 
 /// Per-user registration (no elevation).
@@ -1268,10 +1509,10 @@ pub fn restore_windows_explorer() -> Result<(), String> {
 
 /// Runs this exe elevated (UAC prompt) with `args` and waits for it.
 pub fn run_elevated(args: &str) -> Result<(), String> {
-    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
     use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
     let file = HSTRING::from(exe.as_os_str());
     let params = HSTRING::from(args);
     let verb = HSTRING::from("runas");
@@ -1283,11 +1524,16 @@ pub fn run_elevated(args: &str) -> Result<(), String> {
         lpVerb: PCWSTR(verb.as_ptr()),
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: PCWSTR(params.as_ptr()),
-        nShow: 0,
+        nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
     unsafe {
-        ShellExecuteExW(&mut info).map_err(|e| e.message().to_string())?; // refused UAC -> error
+        if let Err(e) = ShellExecuteExW(&mut info) {
+            if e.code() == ERROR_CANCELLED.to_hresult() {
+                return Err("Administrator rights were not granted (UAC prompt cancelled).".into());
+            }
+            return Err(format!("Elevation failed: {}", e.message()));
+        }
         if info.hProcess.is_invalid() {
             return Ok(());
         }
@@ -1295,32 +1541,55 @@ pub fn run_elevated(args: &str) -> Result<(), String> {
         let mut code = 0u32;
         let _ = GetExitCodeProcess(info.hProcess, &mut code);
         let _ = CloseHandle(info.hProcess);
-        if code == 0 { Ok(()) } else { Err(format!("exit code {code}")) }
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(format!(
+                "Elevated helper failed with exit code {code} (check HKLM permissions or logs)."
+            ))
+        }
     }
 }
 
 /// Command-line entry points used by the elevated instance.
 pub fn elevated_entry(args: &[String]) -> Option<i32> {
     let scope = match args.get(1).map(String::as_str) {
-        Some("--myexplorer-default-machine") | Some("--fen-default-machine") => (true, DefaultScope::Machine),
-        Some("--myexplorer-restore-machine") | Some("--fen-restore-machine") => (false, DefaultScope::Machine),
+        Some("--myexplorer-default-machine") | Some("--fen-default-machine") => {
+            (true, DefaultScope::Machine)
+        }
+        Some("--myexplorer-restore-machine") | Some("--fen-restore-machine") => {
+            (false, DefaultScope::Machine)
+        }
         _ => return None,
     };
-    let r = match scope {
-        (true, sc) => std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| set_default_file_manager_in(&exe, sc)),
+    let res = match scope {
+        (true, sc) => std::env::current_exe()
+            .map_err(|e| format!("current_exe failed: {e}"))
+            .and_then(|exe| set_default_file_manager_in(&exe, sc)),
         (false, sc) => restore_windows_explorer_in(sc),
     };
-    Some(if r.is_ok() { 0 } else { 1 })
+    match res {
+        Ok(()) => Some(0),
+        Err(msg) => {
+            eprintln!("elevated_entry error: {msg}");
+            Some(1)
+        }
+    }
 }
 
 /// Hands virtual folders (Control Panel, "::{CLSID}", "shell:...") back to
 /// Explorer, since the generic Folder verb may send them here.
 pub fn forward_to_explorer(args: &[std::ffi::OsString]) -> bool {
-    let Some(first) = args.get(1) else { return false };
+    let Some(first) = args.get(1) else {
+        return false;
+    };
     let s = first.to_string_lossy();
     if !(s.starts_with("::") || s.to_ascii_lowercase().starts_with("shell:")) {
         return false;
     }
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
-    std::process::Command::new(format!(r"{windir}\explorer.exe")).args(&args[1..]).spawn().is_ok()
+    std::process::Command::new(format!(r"{windir}\explorer.exe"))
+        .args(&args[1..])
+        .spawn()
+        .is_ok()
 }
