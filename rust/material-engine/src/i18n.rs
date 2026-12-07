@@ -51,6 +51,19 @@ pub fn t(s: &'static str) -> &'static str {
 }
 
 const FR: &[(&str, &str)] = &[
+    ("Analyze folder", "Analyser le dossier"),
+    ("Disk analysis", "Analyse du disque"),
+    ("Scanning", "Analyse en cours"),
+    ("Largest files", "Fichiers les plus volumineux"),
+    ("File types", "Types de fichiers"),
+    ("Unmodified for 180+ days", "Non modifiés depuis plus de 180 jours"),
+    ("Partial results; scan stopped", "Résultats partiels ; analyse arrêtée"),
+    ("folders or entries could not be read", "dossiers ou éléments illisibles"),
+    ("No files found", "Aucun fichier trouvé"),
+    ("No older files found", "Aucun ancien fichier trouvé"),
+    ("unavailable", "inaccessibles"),
+    ("total", "au total"),
+    ("Stop scan", "Arrêter l’analyse"),
     // Navigation / locations
     ("Home", "Accueil"),
     ("Gallery", "Galerie"),

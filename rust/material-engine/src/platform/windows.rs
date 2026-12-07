@@ -1040,12 +1040,10 @@ pub fn has_native_drag() -> bool {
 /// windows accept the files. Blocks until the drop; returns true if the
 /// target accepted it.
 pub fn start_native_drag(paths: &[PathBuf]) -> bool {
-    use std::sync::atomic::AtomicI32;
+    use std::sync::atomic::AtomicU32;
     use windows::core::{GUID, HRESULT, IUnknown_Vtbl, Interface, BOOL};
     use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP};
-    use windows::Win32::System::Com::{
-        CoInitializeEx, IDataObject, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
-    };
+    use windows::Win32::System::Com::IDataObject;
     use windows::Win32::System::Ole::{
         IDropSource, IDropSource_Vtbl, OleInitialize, OleUninitialize, DROPEFFECT, DROPEFFECT_COPY,
         DROPEFFECT_LINK, DROPEFFECT_MOVE,
@@ -1058,21 +1056,17 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
     #[repr(C)]
     struct ShellDropSource {
         vtable: *const IDropSource_Vtbl,
-        ref_count: AtomicI32,
+        ref_count: AtomicU32,
     }
 
     static DROP_SOURCE_VTABLE: IDropSource_Vtbl = IDropSource_Vtbl {
         base__: IUnknown_Vtbl {
-            QueryInterface: shell_drop_source_query_interface as usize,
-            AddRef: shell_drop_source_add_ref as usize,
-            Release: shell_drop_source_release as usize,
+            QueryInterface: shell_drop_source_query_interface,
+            AddRef: shell_drop_source_add_ref,
+            Release: shell_drop_source_release,
         },
-        QueryContinueDrag: shell_drop_source_query_continue_drag
-            as unsafe extern "system" fn(*mut core::ffi::c_void, BOOL, u32) -> HRESULT
-            as usize,
-        GiveFeedback: shell_drop_source_give_feedback
-            as unsafe extern "system" fn(*mut core::ffi::c_void, DROPEFFECT) -> HRESULT
-            as usize,
+        QueryContinueDrag: shell_drop_source_query_continue_drag,
+        GiveFeedback: shell_drop_source_give_feedback,
     };
 
     unsafe extern "system" fn shell_drop_source_query_interface(
@@ -1103,7 +1097,7 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
     unsafe extern "system" fn shell_drop_source_add_ref(this: *mut core::ffi::c_void) -> u32 {
         unsafe {
             let obj = &*(this as *const ShellDropSource);
-            (obj.ref_count.fetch_add(1, Ordering::Relaxed) + 1) as u32
+            obj.ref_count.fetch_add(1, Ordering::Relaxed) + 1
         }
     }
 
@@ -1115,7 +1109,7 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
                 let _ = Box::from_raw(this as *mut ShellDropSource);
                 0
             } else {
-                (prev - 1) as u32
+                prev - 1
             }
         }
     }
@@ -1143,10 +1137,16 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
     }
 
     unsafe {
-        let ole_ok = OleInitialize(None).is_ok();
-        if !ole_ok {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        if OleInitialize(None).is_err() {
+            return false;
         }
+        struct OleGuard;
+        impl Drop for OleGuard {
+            fn drop(&mut self) {
+                unsafe { OleUninitialize() };
+            }
+        }
+        let _ole_guard = OleGuard;
 
         let pidls: Vec<*mut ITEMIDLIST> = paths
             .iter()
@@ -1159,45 +1159,42 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
             .filter(|p| !p.is_null())
             .collect();
         if pidls.is_empty() {
-            if ole_ok {
-                OleUninitialize();
-            }
             return false;
         }
+        struct PidlGuard(Vec<*mut ITEMIDLIST>);
+        impl Drop for PidlGuard {
+            fn drop(&mut self) {
+                for pidl in self.0.drain(..) {
+                    unsafe { ILFree(Some(pidl as *const ITEMIDLIST)) };
+                }
+            }
+        }
+        let pidls = PidlGuard(pidls);
 
-        let consts: Vec<*const ITEMIDLIST> = pidls.iter().map(|p| *p as *const ITEMIDLIST).collect();
+        let consts: Vec<*const ITEMIDLIST> = pidls.0.iter().map(|p| *p as *const ITEMIDLIST).collect();
         let data: windows::core::Result<IDataObject> =
             SHCreateDataObject(None, Some(&consts), None::<&IDataObject>);
         let drop_ptr = Box::into_raw(Box::new(ShellDropSource {
             vtable: &DROP_SOURCE_VTABLE,
-            ref_count: AtomicI32::new(1),
+            ref_count: AtomicU32::new(1),
         }));
         let drop_source: IDropSource = IDropSource::from_raw(drop_ptr as *mut core::ffi::c_void);
         let hwnd = MAIN_HWND.load(Ordering::Relaxed);
         let owner = (hwnd != 0).then_some(HWND(hwnd as *mut core::ffi::c_void));
 
-        let mut effect = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+        let allowed_effects = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
         let res = match data {
             Ok(d) => {
                 // Ensure cursor position is initialized before modal OLE drag loop.
                 let mut pt = POINT::default();
                 let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
-                SHDoDragDrop(owner, &d, Some(&drop_source), effect).map(|eff| {
-                    effect = eff;
-                    eff
-                })
+                SHDoDragDrop(owner, &d, Some(&drop_source), allowed_effects)
             }
             Err(e) => Err(e),
         };
 
         drop(drop_source);
-        for p in pidls {
-            ILFree(Some(p as *const ITEMIDLIST));
-        }
-        if ole_ok {
-            OleUninitialize();
-        }
-        matches!(res, Ok(_) | Err(_)) && effect.0 != 0
+        matches!(res, Ok(effect) if effect.0 != 0)
     }
 }
 

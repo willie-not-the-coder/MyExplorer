@@ -25,6 +25,7 @@ mod tab;
 mod compress;
 mod deepsearch;
 mod folderthumbs;
+mod disk_analyzer;
 mod thumbs;
 mod updater;
 mod ui;

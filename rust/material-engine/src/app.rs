@@ -159,11 +159,21 @@ pub struct PropsState {
     pub dims: Option<(u32, u32)>,
 }
 
+pub struct DiskAnalyzerState {
+    pub id: u64,
+    pub root: PathBuf,
+    pub progress: crate::disk_analyzer::DiskProgress,
+    pub result: Option<crate::disk_analyzer::DiskAnalysis>,
+    pub error: Option<String>,
+    pub cancel: Arc<AtomicBool>,
+}
+
 pub enum Dialog {
     ConfirmDelete { paths: Vec<PathBuf>, permanent: bool },
     ConfirmPurge { all: bool },
     Error { title: String, message: String },
     Properties(PropsState),
+    DiskAnalyzer(DiskAnalyzerState),
     Options,
     Shortcuts,
     EditFavorite(usize),
@@ -224,6 +234,7 @@ pub enum Cmd {
     SelectNone,
     InvertSelection,
     Properties(Vec<PathBuf>),
+    AnalyzeFolder(PathBuf),
     NativeMenu(Vec<PathBuf>),
     SendBluetooth(Vec<PathBuf>),
     CreateDesktopShortcuts(Vec<PathBuf>),
@@ -320,6 +331,7 @@ fn next_req() -> u64 {
 }
 
 static NEXT_PROPS: AtomicU64 = AtomicU64::new(1);
+static NEXT_DISK_SCAN: AtomicU64 = AtomicU64::new(1);
 
 impl App {
     pub fn new(ctx: &egui::Context, start: Option<PathBuf>, s: Settings) -> App {
@@ -1224,6 +1236,23 @@ impl App {
                         }
                     }
                 }
+                AppEvent::DiskScanProgress { id, progress } => {
+                    if let Some(Dialog::DiskAnalyzer(state)) = &mut self.dialog {
+                        if state.id == id {
+                            state.progress = progress;
+                        }
+                    }
+                }
+                AppEvent::DiskScanDone { id, result } => {
+                    if let Some(Dialog::DiskAnalyzer(state)) = &mut self.dialog {
+                        if state.id == id {
+                            match result {
+                                Ok(result) => state.result = Some(result),
+                                Err(error) => state.error = Some(error),
+                            }
+                        }
+                    }
+                }
                 AppEvent::Preview(r) => {
                     if Some(&r.path) == self.preview.path.as_ref() && r.req == self.preview.req {
                         self.preview.loading = false;
@@ -1634,6 +1663,7 @@ impl App {
                 };
                 self.dialog = Some(self.make_props(paths, entry));
             }
+            Cmd::AnalyzeFolder(root) => self.start_disk_analysis(root),
             Cmd::NativeMenu(paths) => {
                 if !paths.is_empty() {
                     if let Err(e) = crate::platform::show_native_context_menu(&paths) {
@@ -2115,6 +2145,25 @@ impl App {
             cancel,
             dims,
         })
+    }
+
+    fn start_disk_analysis(&mut self, root: PathBuf) {
+        let id = NEXT_DISK_SCAN.fetch_add(1, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.dialog = Some(Dialog::DiskAnalyzer(DiskAnalyzerState {
+            id,
+            root: root.clone(),
+            progress: crate::disk_analyzer::DiskProgress::default(),
+            result: None,
+            error: None,
+            cancel: cancel.clone(),
+        }));
+        std::thread::spawn(move || {
+            let result = crate::disk_analyzer::analyze(&root, &cancel, |progress| {
+                crate::events::emit(AppEvent::DiskScanProgress { id, progress });
+            });
+            crate::events::emit(AppEvent::DiskScanDone { id, result });
+        });
     }
 
     pub fn reply_conflict(&mut self, choice: ConflictChoice) {

@@ -152,6 +152,11 @@ pub fn more_menu(app: &mut App, ui: &mut Ui) {
             app.cmds.push(Cmd::OpenTerminal(dir));
         }
     }
+    if let Some(dir) = app.tab().loc.target_dir().map(|p| p.to_path_buf()) {
+        if menu_item(ui, Some(icons::ICON_STORAGE), t("Analyze folder"), None, true).clicked() {
+            app.cmds.push(Cmd::AnalyzeFolder(dir));
+        }
+    }
     if menu_item(ui, Some(icons::ICON_INFO), t("Properties"), Some("Alt+Enter"), true).clicked() {
         app.cmds.push(Cmd::Properties(app.tab().selected_paths()));
     }
