@@ -20,107 +20,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-#[cfg(windows)]
-mod backdrop {
-    use super::MaterialMode;
-    use std::ffi::{c_void, OsStr};
-    use std::mem::size_of;
-    use std::os::windows::ffi::OsStrExt;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
-    const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
-
-    const DWMSBT_NONE: i32 = 1;
-    const DWMSBT_MAINWINDOW: i32 = 2;
-    const DWMSBT_TRANSIENTWINDOW: i32 = 3;
-
-    static PROBED_BLUR_REF: AtomicBool = AtomicBool::new(false);
-
-    #[link(name = "dwmapi")]
-    unsafe extern "system" {
-        fn DwmSetWindowAttribute(
-            hwnd: *mut c_void,
-            dw_attribute: u32,
-            pv_attribute: *const c_void,
-            cb_attribute: u32,
-        ) -> i32;
-    }
-
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn GetForegroundWindow() -> *mut c_void;
-    }
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut c_void;
-    }
-
-    fn to_wide_null(path: &std::path::Path) -> Vec<u16> {
-        OsStr::new(path)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect()
-    }
-
-    /// Probes the local blur-engine reference folder once when Glass/Acrylic is
-    /// requested. `ExplorerBlurMica.dll` is a shell/Explorer hook DLL rather than
-    /// a standalone `egui` library, so DWM attributes drive the window backdrop
-    /// directly without invoking shell-hook entry points in-process.
-    fn probe_blur_engine_reference(mode: MaterialMode) {
-        if mode == MaterialMode::Solid || PROBED_BLUR_REF.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        let ref_dir = PathBuf::from(r"C:\GitHub\MyExplorer\third_party\blur-engine-reference");
-        let cfg = ref_dir.join("config.ini");
-        let dll = ref_dir.join("ExplorerBlurMica.dll");
-        if cfg.is_file() {
-            crate::startup::log(format!("backdrop: found reference config at {}", cfg.display()));
-        }
-        if dll.is_file() {
-            let wide = to_wide_null(&dll);
-            unsafe {
-                let handle = LoadLibraryW(wide.as_ptr());
-                crate::startup::log(format!(
-                    "backdrop: probed {} (loaded={})",
-                    dll.display(),
-                    !handle.is_null()
-                ));
-            }
-        }
-    }
-
-    pub fn apply(mode: MaterialMode, dark: bool) {
-        probe_blur_engine_reference(mode);
-        unsafe {
-            let hwnd = GetForegroundWindow();
-            if hwnd.is_null() {
-                return;
-            }
-            let dark_val: i32 = if dark { 1 } else { 0 };
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                (&dark_val as *const i32).cast(),
-                size_of::<i32>() as u32,
-            );
-            let backdrop_type: i32 = match mode {
-                MaterialMode::Solid => DWMSBT_NONE,
-                MaterialMode::Glass => DWMSBT_MAINWINDOW,
-                MaterialMode::Acrylic => DWMSBT_TRANSIENTWINDOW,
-            };
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_SYSTEMBACKDROP_TYPE,
-                (&backdrop_type as *const i32).cast(),
-                size_of::<i32>() as u32,
-            );
-        }
-    }
-}
-
 pub struct Clip {
     pub paths: Vec<PathBuf>,
     pub cut: bool,
@@ -159,11 +58,21 @@ pub struct PropsState {
     pub dims: Option<(u32, u32)>,
 }
 
+pub struct DiskAnalyzerState {
+    pub id: u64,
+    pub root: PathBuf,
+    pub progress: crate::disk_analyzer::DiskProgress,
+    pub result: Option<crate::disk_analyzer::DiskAnalysis>,
+    pub error: Option<String>,
+    pub cancel: Arc<AtomicBool>,
+}
+
 pub enum Dialog {
     ConfirmDelete { paths: Vec<PathBuf>, permanent: bool },
     ConfirmPurge { all: bool },
     Error { title: String, message: String },
     Properties(PropsState),
+    DiskAnalyzer(DiskAnalyzerState),
     Options,
     Shortcuts,
     EditFavorite(usize),
@@ -224,6 +133,7 @@ pub enum Cmd {
     SelectNone,
     InvertSelection,
     Properties(Vec<PathBuf>),
+    AnalyzeFolder(PathBuf),
     NativeMenu(Vec<PathBuf>),
     SendBluetooth(Vec<PathBuf>),
     CreateDesktopShortcuts(Vec<PathBuf>),
@@ -289,6 +199,10 @@ pub struct App {
     pub cmds: Vec<Cmd>,
     pub dialog: Option<Dialog>,
     pub conflict: Option<ConflictUi>,
+    /// Native shell context menus must be invoked after egui has completed the
+    /// frame that closes its custom popup.  Keeping the request here prevents
+    /// the Windows menu and MyExplorer's menu from being displayed together.
+    pub native_menu_pending: Option<Vec<PathBuf>>,
     pub toasts: Vec<(String, Instant)>,
     pub preview: PreviewState,
     dirty_dirs: HashMap<PathBuf, Instant>,
@@ -320,6 +234,7 @@ fn next_req() -> u64 {
 }
 
 static NEXT_PROPS: AtomicU64 = AtomicU64::new(1);
+static NEXT_DISK_SCAN: AtomicU64 = AtomicU64::new(1);
 
 impl App {
     pub fn new(ctx: &egui::Context, start: Option<PathBuf>, s: Settings) -> App {
@@ -361,6 +276,7 @@ impl App {
             cmds: Vec::new(),
             dialog: None,
             conflict: None,
+            native_menu_pending: None,
             toasts: Vec::new(),
             preview: PreviewState::default(),
             dirty_dirs: HashMap::new(),
@@ -385,9 +301,14 @@ impl App {
         app.apply_theme(ctx);
         crate::startup::log("App::new: base application state and theme initialized");
 
-        let startup_path = start.map(|p| util::expand_user_path(&p.to_string_lossy()));
+        let start_this_pc = start.as_deref() == Some(Path::new("::thispc"));
+        let startup_path = start
+            .filter(|_| !start_this_pc)
+            .map(|p| util::expand_user_path(&p.to_string_lossy()));
         let mut locs: Vec<Location> = Vec::new();
-        if startup_path.is_none() && app.s.restore_tabs {
+        if start_this_pc {
+            locs.push(Location::ThisPc);
+        } else if startup_path.is_none() && app.s.restore_tabs {
             for k in &app.s.tabs {
                 locs.push(Location::from_key(k));
             }
@@ -609,8 +530,6 @@ impl App {
                 self.pal.outline_variant = tint(self.pal.outline_variant);
             }
         }
-        #[cfg(windows)]
-        backdrop::apply(self.s.material, dark);
         theme::apply(ctx, &self.pal, self.s.corner_style);
         ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
         theme::apply(ctx, &self.pal, self.s.corner_style);
@@ -843,6 +762,15 @@ impl App {
 
     /// Re-reads the current location. `silent` keeps the current content
     /// on screen until the new listing is complete (used for auto refresh).
+    /// Marks the active location dirty after an external shell context-menu
+    /// action.  All tabs showing the same directory are refreshed together by
+    /// the normal watcher/debounce path.
+    pub fn mark_active_directory_dirty(&mut self) {
+        if let Some(dir) = self.tab().loc.path().map(|path| path.to_path_buf()) {
+            self.dirty_dirs.entry(dir).or_insert_with(Instant::now);
+        }
+    }
+
     pub fn refresh(&mut self, ti: usize, silent: bool) {
         let t = &mut self.tabs[ti];
         match t.loc.clone() {
@@ -1221,6 +1149,23 @@ impl App {
                             p.files = files;
                             p.dirs = dirs;
                             p.done = done;
+                        }
+                    }
+                }
+                AppEvent::DiskScanProgress { id, progress } => {
+                    if let Some(Dialog::DiskAnalyzer(state)) = &mut self.dialog {
+                        if state.id == id {
+                            state.progress = progress;
+                        }
+                    }
+                }
+                AppEvent::DiskScanDone { id, result } => {
+                    if let Some(Dialog::DiskAnalyzer(state)) = &mut self.dialog {
+                        if state.id == id {
+                            match result {
+                                Ok(result) => state.result = Some(result),
+                                Err(error) => state.error = Some(error),
+                            }
                         }
                     }
                 }
@@ -1634,14 +1579,12 @@ impl App {
                 };
                 self.dialog = Some(self.make_props(paths, entry));
             }
+            Cmd::AnalyzeFolder(root) => self.start_disk_analysis(root),
             Cmd::NativeMenu(paths) => {
                 if !paths.is_empty() {
-                    if let Err(e) = crate::platform::show_native_context_menu(&paths) {
-                        self.error(t("Error"), e);
-                    }
-                    self.dirty_dirs.extend(
-                        self.tab().loc.path().map(|p| (p.to_path_buf(), Instant::now())),
-                    );
+                    egui::Popup::close_all(ctx);
+                    self.native_menu_pending = Some(paths);
+                    ctx.request_repaint();
                 }
             }
             Cmd::Pin(p) => {
@@ -2117,6 +2060,25 @@ impl App {
         })
     }
 
+    fn start_disk_analysis(&mut self, root: PathBuf) {
+        let id = NEXT_DISK_SCAN.fetch_add(1, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.dialog = Some(Dialog::DiskAnalyzer(DiskAnalyzerState {
+            id,
+            root: root.clone(),
+            progress: crate::disk_analyzer::DiskProgress::default(),
+            result: None,
+            error: None,
+            cancel: cancel.clone(),
+        }));
+        std::thread::spawn(move || {
+            let result = crate::disk_analyzer::analyze(&root, &cancel, |progress| {
+                crate::events::emit(AppEvent::DiskScanProgress { id, progress });
+            });
+            crate::events::emit(AppEvent::DiskScanDone { id, result });
+        });
+    }
+
     pub fn reply_conflict(&mut self, choice: ConflictChoice) {
         if let Some(c) = self.conflict.take() {
             let _ = c.req.reply.send((choice, c.apply_all));
@@ -2268,15 +2230,14 @@ impl App {
             self.cmds.push(Cmd::CopyPath);
         }
 
+        // Preserve normal text editing in the address/find fields.  Clicking
+        // a file row explicitly surrenders focus (see content.rs), so file
+        // shortcuts are routed to the explorer instead of a stale TextEdit.
         if text_focus {
             return;
         }
-        let browsing = !matches!(self.tab().loc, Location::Home | Location::ThisPc);
         if consume(sc(none, Key::Backspace)) {
             self.cmds.push(Cmd::Back);
-        }
-        if !browsing {
-            return;
         }
         if consume(sc(ctrl, Key::A)) {
             self.cmds.push(Cmd::SelectAll);
@@ -2284,7 +2245,9 @@ impl App {
         if consume(sc(ctrl, Key::C)) {
             self.cmds.push(Cmd::Copy);
         }
-        if consume(sc(ctrl, Key::X)) {
+        let can_cut = !matches!(self.tab().loc, Location::ThisPc | Location::RecycleBin | Location::Archive { .. });
+        let can_delete = !matches!(self.tab().loc, Location::ThisPc | Location::Archive { .. });
+        if can_cut && consume(sc(ctrl, Key::X)) {
             self.cmds.push(Cmd::Cut);
         }
         if consume(sc(ctrl, Key::V)) {
@@ -2293,10 +2256,10 @@ impl App {
         if consume(sc(ctrl, Key::Z)) {
             self.cmds.push(Cmd::Undo);
         }
-        if consume(sc(shift, Key::Delete)) {
+        if can_delete && consume(sc(shift, Key::Delete)) {
             self.cmds.push(Cmd::Delete { permanent: true });
         }
-        if consume(sc(none, Key::Delete)) || consume(sc(ctrl, Key::D)) {
+        if can_delete && (consume(sc(none, Key::Delete)) || consume(sc(ctrl, Key::D))) {
             self.cmds.push(Cmd::Delete { permanent: false });
         }
         if consume(sc(shift, Key::F10)) && crate::platform::has_native_context_menu() {

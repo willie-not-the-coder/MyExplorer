@@ -267,6 +267,10 @@ pub fn has_native_drag() -> bool {
     false
 }
 
+pub fn should_start_native_drag() -> bool {
+    false
+}
+
 pub fn start_native_drag(_paths: &[PathBuf]) -> bool {
     false
 }

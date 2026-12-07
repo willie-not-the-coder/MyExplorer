@@ -124,6 +124,19 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     }
                 });
             }
+            Dialog::DiskAnalyzer(state) => {
+                ui.set_width(620.0);
+                disk_analyzer(ui, state, &p);
+                buttons_right(ui, |ui| {
+                    if state.result.is_none() && state.error.is_none() {
+                        if widgets::outlined_button(ui, t("Stop scan")).clicked() {
+                            state.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    } else if widgets::filled_button(ui, t("Close")).clicked() {
+                        keep = false;
+                    }
+                });
+            }
             Dialog::Options => {
                 keep = crate::ui::options::show(app, ui);
             }
@@ -254,6 +267,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     if let Dialog::Properties(ps) = &dialog {
         if !keep {
             ps.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    if let Dialog::DiskAnalyzer(state) = &dialog {
+        if !keep {
+            state.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
     if keep {
@@ -474,6 +492,108 @@ fn properties(ui: &mut Ui, ps: &crate::app::PropsState, p: &theme::Palette) {
     if !ps.done {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
+}
+
+fn disk_analyzer(ui: &mut Ui, state: &crate::app::DiskAnalyzerState, p: &theme::Palette) {
+    title(ui, Some(icons::ICON_STORAGE), t("Disk analysis"));
+    ui.label(egui::RichText::new(state.root.to_string_lossy()).color(p.on_surface_variant));
+    ui.add_space(8.0);
+    if let Some(error) = &state.error {
+        ui.label(egui::RichText::new(error).color(p.error));
+        return;
+    }
+    let Some(result) = &state.result else {
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(16.0).color(p.primary));
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} · {} {} · {}",
+                    t("Scanning"),
+                    util::format_count(state.progress.files),
+                    t("files"),
+                    util::format_size(state.progress.bytes)
+                ))
+                .color(p.on_surface),
+            );
+        });
+        ui.label(
+            egui::RichText::new(format!(
+                "{} {} · {} {}",
+                util::format_count(state.progress.directories),
+                t("folders"),
+                util::format_count(state.progress.inaccessible),
+                t("unavailable")
+            ))
+            .color(p.on_surface_variant),
+        );
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        return;
+    };
+
+    ui.horizontal_wrapped(|ui| {
+        for text in [
+            format!("{} {}", util::format_size(result.bytes), t("total")),
+            format!("{} {}", util::format_count(result.files), t("files")),
+            format!("{} {}", util::format_count(result.directories), t("folders")),
+        ] {
+            ui.label(egui::RichText::new(text).font(theme::semibold(13.0)).color(p.on_surface));
+            ui.add_space(10.0);
+        }
+    });
+    if result.cancelled {
+        ui.label(egui::RichText::new(t("Partial results; scan stopped")).color(p.on_surface_variant));
+    }
+    if result.inaccessible > 0 {
+        ui.label(
+            egui::RichText::new(format!(
+                "{} {}",
+                util::format_count(result.inaccessible),
+                t("folders or entries could not be read")
+            ))
+            .color(p.on_surface_variant),
+        );
+    }
+    egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+        analyzer_section(ui, t("Largest files"), p);
+        if result.largest_files.is_empty() {
+            ui.label(egui::RichText::new(t("No files found")).color(p.on_surface_variant));
+        }
+        for file in &result.largest_files {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(util::file_name_of(&file.path)).color(p.on_surface));
+                ui.label(egui::RichText::new(util::format_size(file.size)).color(p.on_surface_variant));
+            });
+            ui.label(egui::RichText::new(file.path.to_string_lossy()).small().color(p.on_surface_variant));
+        }
+        analyzer_section(ui, t("File types"), p);
+        for ty in result.file_types.iter().take(10) {
+            let fraction = if result.bytes == 0 { 0.0 } else { ty.bytes as f32 / result.bytes as f32 };
+            ui.add(egui::ProgressBar::new(fraction.clamp(0.0, 1.0)).text(format!(
+                "{} · {} {} · {}",
+                ty.extension,
+                util::format_count(ty.files),
+                t("files"),
+                util::format_size(ty.bytes)
+            )));
+        }
+        analyzer_section(ui, t("Unmodified for 180+ days"), p);
+        if result.stale_files.is_empty() {
+            ui.label(egui::RichText::new(t("No older files found")).color(p.on_surface_variant));
+        }
+        for file in &result.stale_files {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(util::file_name_of(&file.path)).color(p.on_surface));
+                ui.label(egui::RichText::new(util::format_size(file.size)).color(p.on_surface_variant));
+            });
+            ui.label(egui::RichText::new(file.path.to_string_lossy()).small().color(p.on_surface_variant));
+        }
+    });
+}
+
+fn analyzer_section(ui: &mut Ui, label: &str, p: &theme::Palette) {
+    ui.add_space(8.0);
+    ui.label(egui::RichText::new(label).font(theme::semibold(14.0)).color(p.primary));
+    ui.separator();
 }
 
 fn shortcuts(ui: &mut Ui) {

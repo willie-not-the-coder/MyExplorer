@@ -25,6 +25,7 @@ mod tab;
 mod compress;
 mod deepsearch;
 mod folderthumbs;
+mod disk_analyzer;
 mod thumbs;
 mod updater;
 mod ui;
@@ -96,9 +97,21 @@ impl eframe::App for Shell {
         ui::titlebar::resize_handles(&ctx);
         app.handle_keys(&ctx);
         app.run_cmds(&ctx);
+        // A native Windows menu is started only after the previous egui
+        // popup has been closed and a fresh frame has been painted.
+        let native_menu_pending = app.native_menu_pending.take();
 
         ui::root(app, ui);
         if first_frame { startup::log("first frame: root explorer UI painted"); }
+        if let Some(paths) = native_menu_pending {
+            if let Err(error) = platform::show_native_context_menu(&paths) {
+                app.error(i18n::t("Error"), error);
+            }
+            // Native shell verbs can rename, move or delete the selected
+            // items. Refresh every open tab showing this directory, as the
+            // previous synchronous Cmd::NativeMenu path did.
+            app.mark_active_directory_dirty();
+        }
         ui::dialogs::show(app, &ctx);
         ui::palette::show(app, &ctx);
         ui::dialogs::progress(app, &ctx);
@@ -204,7 +217,14 @@ impl eframe::App for Shell {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        self.app.pal.bg.to_normalized_gamma_f32()
+        // A transparent viewport is required for DWM Glass/Acrylic to show
+        // through the complete MyExplorer client area.  The UI panels paint
+        // their own palette-tinted translucent surfaces above this clear.
+        if self.app.s.material != settings::MaterialMode::Solid {
+            [0.0, 0.0, 0.0, 0.0]
+        } else {
+            self.app.pal.bg.to_normalized_gamma_f32()
+        }
     }
 }
 
@@ -266,6 +286,9 @@ fn start_arg(args: &[std::ffi::OsString]) -> Option<PathBuf> {
         let s = a.to_string_lossy();
         let s = s.trim().trim_matches('"');
         let lower = s.to_ascii_lowercase();
+        if lower == "--this-pc" {
+            return Some(PathBuf::from("::thispc"));
+        }
         if lower == "/select" || lower == "/select," {
             continue; // the next argument is the file to select
         }
@@ -403,10 +426,11 @@ fn native_drag_out(ctx: &egui::Context) {
         return;
     }
     let Some(payload) = egui::DragAndDrop::payload::<app::DragPayload>(ctx) else { return };
-    let (down, hover, latest) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.hover_pos(), i.pointer.latest_pos()));
-    let inside = ctx.content_rect().shrink(2.0);
-    let outside = hover.is_none() || latest.is_some_and(|p| !inside.contains(p));
-    if !(down && outside) || payload.paths.is_empty() {
+    // Once the pointer exits an egui viewport, hover_pos/latest_pos may be
+    // cleared or frozen by the platform backend.  Poll Win32's global cursor
+    // and button state instead so the OLE source starts at the actual edge.
+    ctx.request_repaint_after(Duration::from_millis(16));
+    if payload.paths.is_empty() || !platform::should_start_native_drag() {
         return;
     }
     let paths = payload.paths.clone();
@@ -429,6 +453,7 @@ mod tests {
     #[test]
     fn explorer_style_arguments() {
         assert_eq!(start_arg(&args(&[])), None);
+        assert_eq!(start_arg(&args(&["--this-pc"])), Some(PathBuf::from("::thispc")));
         assert_eq!(start_arg(&args(&[r"C:\Users"])), Some(PathBuf::from(r"C:\Users")));
         assert_eq!(start_arg(&args(&[r#""C:\Users\a b""#])), Some(PathBuf::from(r"C:\Users\a b")));
         assert_eq!(start_arg(&args(&[r"/select,C:\d\f.zip"])), Some(PathBuf::from(r"C:\d\f.zip")));

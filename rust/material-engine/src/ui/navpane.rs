@@ -317,8 +317,11 @@ fn row(app: &mut App, ui: &mut Ui, r: Row) -> bool {
         app.cmds.push(Cmd::NewTab(Some(r.loc.clone())));
     }
     if let (Some(payload), Location::Folder(dest), None) = (resp.dnd_release_payload::<DragPayload>(), &r.loc, &r.file) {
-        let copy = ui.input(|i| i.modifiers.command) || !crate::ui::content::same_volume(&payload.paths, dest);
-        let copy = copy && !ui.input(|i| i.modifiers.shift);
+        let copy = crate::ui::content::should_copy_on_drop(
+            &payload.paths,
+            dest,
+            ui.input(|i| i.modifiers),
+        );
         app.cmds.push(Cmd::Drop {
             paths: payload.paths.clone(),
             dest: dest.clone(),

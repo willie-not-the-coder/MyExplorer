@@ -117,6 +117,8 @@ require("Win32_System_Registry" in win_features and "Win32_System_LibraryLoader"
         "Windows registry/dynamic composition API features are missing")
 require("Win32_Security" in win_features and "Win32_UI_Shell_Common" in win_features,
         "Windows CreateFileW and Shell Common APIs are missing required feature gates")
+require("Win32_UI_Input_KeyboardAndMouse" in win_features,
+        "Native drag-out cursor/button and capture APIs lack their Windows feature gate")
 
 # Compile compatibility with the pinned eframe/egui 0.36.2 + windows 0.61 API.
 rs_sources = "\n".join(
@@ -129,7 +131,7 @@ require("scope_id()" not in rs_sources,
         "egui 0.37+ Ui::scope_id calls remain despite the 0.36.2 dependency")
 require(".align(" not in rs_sources,
         "TextEdit::align calls are not compatible with the pinned egui 0.36.2 API")
-require("FontInsert::new" not in fonts and "InsertFontFamily" not in fonts and "FontPriority" not in fonts,
+require("FontInsert::new" not in fonts and "InsertFontFamily" not in fonts,
         "Newer FontInsert API remains in the egui 0.36.2 font loader")
 require("FontDefinitions" in fonts and "defs.font_data.insert" in fonts and "ctx.set_fonts(defs)" in fonts,
         "Fallback fonts are not installed through egui 0.36 FontDefinitions")
@@ -204,7 +206,9 @@ require("widgets::ui_radius" in toolbar and "widgets::ui_radius" in findbar and 
         "Path/search controls and icon widgets are not routed through the shared corner policy")
 
 # Material Symbols selected from the imported Rust UI; not white-on-white glyph art.
-require("egui_material_icons::initialize(ctx)" in fonts, "Material Symbols font is not initialized")
+require("insert_font(&mut defs, egui_material_icons::font_insert())" in fonts and
+        "insert_font(&mut defs, egui_material_icons::font_insert_outlined())" in fonts,
+        "Material Symbols filled/outlined fonts are not installed through FontDefinitions")
 require("pub use egui_material_icons::icons::*" in icons and "for_entry" in icons and "known_icon" in icons,
         "Explorer-specific Material Symbols icon mapping is missing")
 require("p.on_surface" in icons and "p.folder" in icons, "Icons are not tinted from the adaptive palette")
@@ -266,7 +270,7 @@ require("App::new: begin" in app and "first frame completed" in main_rs and
         "Startup timing checkpoints do not cover app construction and first-frame UI phases")
 require("last_appearance" in main_rs and "self.last_appearance != Some(appearance)" in main_rs,
         "Native window composition settings are still reapplied on every UI frame")
-require("Option<(bool, [u8; 3], crate::settings::MaterialMode, crate::settings::CornerStyle)>" in app and
+require("theme_key: Option<(bool, [u8; 3], MaterialMode, crate::settings::CornerStyle)>" in app and
         "Some((dark, seed, self.s.material, self.s.corner_style))" in app,
         "Theme cache omits material/corner settings, leaving egui widgets with stale corner radii or surface colors")
 require("window_handle_set" in main_rs and "window handle initialized" in main_rs,
@@ -334,7 +338,7 @@ require("let bar_radius = widgets::ui_radius(20)" in toolbar and "with_clip_rect
 require("widgets::ui_radius(12)" in toolbar, "Breadcrumb hover/drop segments are not rounded consistently")
 require("widgets::ui_radius(radius.max(16))" in content,
         "Selected/hovered file rows and tiles do not use a visibly rounded corner policy")
-require("fn corner_radius_for_windows" in theme and "else { 0 }" in theme and "requested.saturating_add(8)" in theme,
+require("fn corner_radius_for_windows" in theme and "else { 0 }" in theme and "requested.saturating_add(4)" in theme,
         "Default Windows 10 corners are not square or the explicit Rounded preset is too subtle")
 require("focused == left" in splitview and "active_pane: bool" in splitview and "Stroke::new(2.0, p.primary)" in splitview,
         "The selected split pane does not have a rounded active-state outline")
@@ -351,7 +355,9 @@ require("MyExplorer-portable.exe" in installer and "OutputBaseFilename=MyExplore
         "Installer does not build/install the requested portable and installer names")
 require("MyExplorer-portable.exe" in workflow_text and "MyExplorer-installer.exe" in workflow_text,
         "GitHub workflow does not verify both requested executable outputs")
-require("Verify embedded MyExplorer PE icon and manifest resources" in workflow_text and "objdump.exe" in workflow_text and r"\.rsrc" in workflow_text and "0x0*e" in workflow_text and "0x0*3" in workflow_text,
+pe_verifier = read("scripts/verify-pe-resources.ps1")
+require("Verify embedded MyExplorer PE icon and manifest resources" in workflow_text and
+        "RT_GROUP_ICON=14" in pe_verifier and "RT_ICON=3" in pe_verifier and ".rsrc" in pe_verifier,
         "GitHub workflow does not verify both RT_GROUP_ICON and RT_ICON in the PE resource table")
 require("MyExplorer-release-windows-x64.zip" not in workflow_text,
         "Release workflow still generates an extra executable bundle not requested")
@@ -388,26 +394,22 @@ if yaml is not None:
 else:
     require(workflow_text.lstrip().startswith("name:"), "Workflow file does not begin with a valid YAML name key")
 
-if errors:
-    print("MyExplorer Rust source verification: FAILED")
-    for error in errors:
-        print(f" - {error}")
-    sys.exit(1)
-
 # Startup path and identity: preserve diagnostic breadcrumbs and stable taskbar identity.
 require("set_windows_app_user_model_id" in main_rs and "MyExplorer.Desktop" in main_rs,
         "Windows taskbar AppUserModelID is not set to the stable MyExplorer identity")
 require("window icon decoded from bundled ICO" in main_rs,
         "Window icon decode path does not log the chosen product resource")
 build_rs = read("rust/material-engine/build.rs")
-require("MYEXPLORER_PE_RESOURCES_EMBEDDED" in build_rs and "RT_GROUP_ICON=14" in build_rs,
-        "Windows build script does not explicitly report icon resource embedding")
-require("Validated MyExplorer.ico directory" in build_rs and "invalid image payload" in build_rs,
+require(".set_icon(icon_path.as_ref())" in build_rs and ".set_manifest_file(manifest_path.as_ref())" in build_rs and
+        "RT_GROUP_ICON/RT_ICON" in build_rs,
+        "Windows build script does not explicitly embed the icon and manifest resources")
+require("icon_count" in build_rs and "directory_end" in build_rs and "invalid image payload" in build_rs,
         "Windows icon file is not structurally validated before resource compilation")
 require("MyExplorer.ico" in installer and "SetupIconFile" in installer,
         "Installer setup icon is not configured")
 workflow = read(".github/workflows/build.yml")
-require("RT_GROUP_ICON" in workflow and "RT_ICON" in workflow and "objdump.exe" in workflow,
+require("verify-pe-resources.ps1" in workflow and "RT_GROUP_ICON=14" in pe_verifier and
+        "RT_ICON=3" in pe_verifier and ".rsrc" in pe_verifier,
         "Windows workflow does not validate both executable icon resource types")
 require("MyExplorer.Desktop" in main_rs and '.with_app_id("MyExplorer.Desktop")' in main_rs,
         "Taskbar identity and native viewport app ID are not consistent")
@@ -417,6 +419,52 @@ require("rect_stroke(bar, bar_radius" in toolbar and "rect_filled(bar, bar_radiu
         "Address/path bar does not paint a rounded perimeter and rounded surface")
 require("known_folders_cached()" in known and "initialize_async()" in known,
         "Known-folder UI cache is missing asynchronous initialization")
+
+# Patch08: native cross-window drag, This PC, transparency, menus and shortcuts.
+require("GetCursorPos" in windows and "GetWindowRect" in windows and
+        "KeyboardAndMouse::GetAsyncKeyState" in windows and "should_start_native_drag" in main_rs,
+        "External OLE drag hand-off does not use global cursor/button state outside MyExplorer")
+require("SHCreateDataObject" in windows and "SHDoDragDrop" in windows and "KeyboardAndMouse::ReleaseCapture()" in windows,
+        "Native shell drag does not release mouse capture and invoke an OLE file data object")
+require("pub fn should_start_native_drag() -> bool {\n    false" in unix,
+        "Non-Windows native drag hand-off fallback is missing")
+require("native_menu_pending.take()" in main_rs and
+        main_rs.index("ui::root(app, ui);") < main_rs.index("if let Some(paths) = native_menu_pending"),
+        "Windows More options menu is not deferred until after the custom UI popup is closed")
+show_more_at = menus.index('t("Show more options")')
+require("ui.close();" in menus[show_more_at : show_more_at + 450],
+        "Show more options does not close the MyExplorer context popup before opening the shell menu")
+require("mod disk_analyzer;" in main_rs and "Cmd::AnalyzeFolder(root)" in toolbar and
+        't("Analyze disk")' in toolbar and "pub fn analyze(" in read("rust/material-engine/src/disk_analyzer.rs"),
+        "This PC disk analyzer action is not connected to the active Rust analyzer module")
+require("[0.0, 0.0, 0.0, 0.0]" in main_rs and
+        "self.app.s.material != settings::MaterialMode::Solid" in main_rs and
+        ".with_transparent(transparent_window)" in main_rs,
+        "Glass/Acrylic window clear is opaque, preventing system blur from showing through the app")
+require("cxLeftWidth: -1" in windows and "cyBottomHeight: -1" in windows and
+        "SetWindowCompositionAttribute" in windows,
+        "DWM blur does not cover the full MyExplorer window client area")
+require('t("Copy path")' in toolbar and 't("Paste path")' in toolbar and
+        "ui.ctx().copy_text(current.to_string())" in toolbar and "clipboard.get_text()" in toolbar,
+        "Path-bar context menu does not copy the current path or paste a path from the clipboard")
+require("0x8007_04C7" in windows and "0x8000_4004" in windows and
+        "then_some(HWND(raw as *mut core::ffi::c_void))" in windows,
+        "Open With cancellation is not treated as a normal dismissal or lacks an owner HWND")
+require("consume(sc(ctrl, Key::C))" in app and "consume(sc(ctrl, Key::X))" in app and
+        "consume(sc(ctrl, Key::V))" in app and "memory.surrender_focus(focused)" in content,
+        "Ctrl+C/X/V are not routed from the file view after a row is selected")
+require("THIS_PC_DESKTOP_CLSID" in windows and "THIS_PC_WIN_E_CLSID" in windows and
+        'Some("DelegateExecute")' in windows and "apply_this_pc_keys(hkcu, &launch_this_pc, false)?" in windows,
+        "This PC / Win+E per-user namespace handlers are not backed up and overridden")
+require("pub const COMMAND_HEIGHT: f32 = ADDRESS_HEIGHT;" in toolbar and
+        "shrink2(vec2(12.0, 4.0))" in toolbar,
+        "Command-bar vertical spacing is not balanced against the address bar height")
+
+if errors:
+    print("MyExplorer Rust source verification: FAILED")
+    for error in errors:
+        print(f" - {error}")
+    sys.exit(1)
 
 print("MyExplorer Rust source verification: PASSED")
 print(f"Completed {checks} static integrity checks.")

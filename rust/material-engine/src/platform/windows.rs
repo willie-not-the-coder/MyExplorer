@@ -161,7 +161,15 @@ pub fn open_with(path: &Path) -> Result<(), String> {
             pcszClass: PCWSTR::null(),
             oaifInFlags: OAIF_EXEC | OAIF_ALLOW_REGISTRATION,
         };
-        SHOpenWithDialog(None::<HWND>, &info).map_err(|e| e.message().to_string())
+        let raw = MAIN_HWND.load(Ordering::Relaxed);
+        let owner = (raw != 0).then_some(HWND(raw as *mut core::ffi::c_void));
+        match SHOpenWithDialog(owner, &info) {
+            Ok(()) => Ok(()),
+            // ERROR_CANCELLED, E_ABORT and RPC_E_CALL_CANCELED are ordinary
+            // user-dismissal paths, not application errors to show in a modal.
+            Err(error) if matches!(error.code().0 as u32, 0x8007_04C7 | 0x8000_4004 | 0x8001_0002) => Ok(()),
+            Err(error) => Err(error.message().to_string()),
+        }
     }
 }
 
@@ -590,10 +598,12 @@ pub fn set_main_window(hwnd: isize) {
             std::mem::size_of_val(&pref) as u32,
         );
         let m = MARGINS {
-            cxLeftWidth: 1,
-            cxRightWidth: 1,
-            cyTopHeight: 1,
-            cyBottomHeight: 1,
+            // Extend the DWM surface through the complete client area.  A
+            // one-pixel frame only exposed blur around transient popups.
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
         };
         let _ = DwmExtendFrameIntoClientArea(h, &m);
     }
@@ -623,8 +633,8 @@ pub fn apply_window_appearance(
     dark: bool,
 ) {
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND,
-        DWMWCP_ROUND,
+        DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
     };
     let raw = MAIN_HWND.load(Ordering::Relaxed);
     if raw == 0 {
@@ -632,49 +642,65 @@ pub fn apply_window_appearance(
     }
     let hwnd = HWND(raw as *mut core::ffi::c_void);
     unsafe {
-        // Solid is the stable opaque HWND path; it needs only the documented
-        // DWM corner preference. Call the legacy accent API only for an
-        // explicitly selected Glass/Acrylic material.
-        if material != crate::settings::MaterialMode::Solid {
-            let (state, alpha, rgb) = match material {
-                crate::settings::MaterialMode::Solid => unreachable!(),
-                crate::settings::MaterialMode::Glass => (
-                    3,
-                    if dark { 120 } else { 200 },
-                    if dark { 0x000000u32 } else { 0xFFFFFFu32 },
-                ),
-                crate::settings::MaterialMode::Acrylic => (
-                    4,
-                    if dark { 120 } else { 200 },
-                    if dark { 0x000000u32 } else { 0xFFFFFFu32 },
-                ),
-            };
-            let color = (alpha << 24) | ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
-            let mut policy = AccentPolicy {
-                accent_state: state,
-                accent_flags: 2,
-                gradient_color: color,
-                animation_id: 0,
-            };
-            let mut data = WindowCompositionAttributeData {
-                attribute: 19, // WCA_ACCENT_POLICY
-                data: &mut policy as *mut _ as *mut core::ffi::c_void,
-                size: std::mem::size_of::<AccentPolicy>(),
-            };
-            // This API is exported by user32.dll but has no import-library entry.
-            // Resolve it dynamically so MinGW/MSVC linkers do not fail at link time.
-            if let Ok(module) = windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR(
-                HSTRING::from("user32.dll").as_ptr(),
-            )) {
-                if let Some(raw) = windows::Win32::System::LibraryLoader::GetProcAddress(
-                    module,
-                    s!("SetWindowCompositionAttribute"),
-                ) {
-                    type SetWindowCompositionAttributeFn =
-                        unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> i32;
-                    let call: SetWindowCompositionAttributeFn = std::mem::transmute(raw);
-                    let _ = call(hwnd, &mut data);
-                }
+        let dark_value: i32 = if dark { 1 } else { 0 };
+        let backdrop_type: i32 = match material {
+            crate::settings::MaterialMode::Solid => 1,
+            crate::settings::MaterialMode::Glass => 2,
+            crate::settings::MaterialMode::Acrylic => 3,
+        };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark_value as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&dark_value) as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &backdrop_type as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&backdrop_type) as u32,
+        );
+        // Always write the accent policy, including the disabled state.  This
+        // clears stale Acrylic/Glass composition when the user switches back
+        // to Solid, and makes the same policy cover the whole main HWND.
+        let (state, alpha, rgb) = match material {
+            crate::settings::MaterialMode::Solid => (0, 0, 0x000000u32),
+            crate::settings::MaterialMode::Glass => (
+                3,
+                if dark { 120 } else { 200 },
+                if dark { 0x000000u32 } else { 0xFFFFFFu32 },
+            ),
+            crate::settings::MaterialMode::Acrylic => (
+                4,
+                if dark { 120 } else { 200 },
+                if dark { 0x000000u32 } else { 0xFFFFFFu32 },
+            ),
+        };
+        let color = (alpha << 24) | ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
+        let mut policy = AccentPolicy {
+            accent_state: state,
+            accent_flags: if state == 0 { 0 } else { 2 },
+            gradient_color: color,
+            animation_id: 0,
+        };
+        let mut data = WindowCompositionAttributeData {
+            attribute: 19, // WCA_ACCENT_POLICY
+            data: &mut policy as *mut _ as *mut core::ffi::c_void,
+            size: std::mem::size_of::<AccentPolicy>(),
+        };
+        // This API is exported by user32.dll but has no import-library entry.
+        // Resolve it dynamically so MinGW/MSVC linkers do not fail at link time.
+        if let Ok(module) = windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR(
+            HSTRING::from("user32.dll").as_ptr(),
+        )) {
+            if let Some(raw) = windows::Win32::System::LibraryLoader::GetProcAddress(
+                module,
+                s!("SetWindowCompositionAttribute"),
+            ) {
+                type SetWindowCompositionAttributeFn =
+                    unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> i32;
+                let call: SetWindowCompositionAttributeFn = std::mem::transmute(raw);
+                let _ = call(hwnd, &mut data);
             }
         }
         let pref = match corners {
@@ -1035,17 +1061,43 @@ pub fn has_native_drag() -> bool {
     true
 }
 
+/// Returns true only while the user is dragging with the primary button down
+/// and the global cursor has crossed the top-level MyExplorer window bounds.
+/// This avoids relying on egui pointer coordinates after WM_MOUSELEAVE.
+pub fn should_start_native_drag() -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+
+    let raw_hwnd = MAIN_HWND.load(Ordering::Relaxed);
+    if raw_hwnd == 0 {
+        return false;
+    }
+    let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+    unsafe {
+        let mut point = POINT::default();
+        let mut bounds = RECT::default();
+        if GetCursorPos(&mut point).is_err() || GetWindowRect(hwnd, &mut bounds).is_err() {
+            return false;
+        }
+        let left_button_down = GetAsyncKeyState(0x01) < 0;
+        let outside = point.x < bounds.left
+            || point.x >= bounds.right
+            || point.y < bounds.top
+            || point.y >= bounds.bottom;
+        left_button_down && outside
+    }
+}
+
 /// Hands a drag that left the window over to Windows (OLE drag and drop,
 /// like Explorer): browsers (Google Drive...), mail clients, other Explorer
 /// windows accept the files. Blocks until the drop; returns true if the
 /// target accepted it.
 pub fn start_native_drag(paths: &[PathBuf]) -> bool {
-    use std::sync::atomic::AtomicI32;
+    use std::sync::atomic::AtomicU32;
     use windows::core::{GUID, HRESULT, IUnknown_Vtbl, Interface, BOOL};
     use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP};
-    use windows::Win32::System::Com::{
-        CoInitializeEx, IDataObject, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
-    };
+    use windows::Win32::System::Com::IDataObject;
     use windows::Win32::System::Ole::{
         IDropSource, IDropSource_Vtbl, OleInitialize, OleUninitialize, DROPEFFECT, DROPEFFECT_COPY,
         DROPEFFECT_LINK, DROPEFFECT_MOVE,
@@ -1058,22 +1110,19 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
     #[repr(C)]
     struct ShellDropSource {
         vtable: *const IDropSource_Vtbl,
-        ref_count: AtomicI32,
+        ref_count: AtomicU32,
     }
 
-    static DROP_SOURCE_VTABLE: IDropSource_Vtbl = IDropSource_Vtbl {
-        base__: IUnknown_Vtbl {
-            QueryInterface: shell_drop_source_query_interface as usize,
-            AddRef: shell_drop_source_add_ref as usize,
-            Release: shell_drop_source_release as usize,
-        },
-        QueryContinueDrag: shell_drop_source_query_continue_drag
-            as unsafe extern "system" fn(*mut core::ffi::c_void, BOOL, u32) -> HRESULT
-            as usize,
-        GiveFeedback: shell_drop_source_give_feedback
-            as unsafe extern "system" fn(*mut core::ffi::c_void, DROPEFFECT) -> HRESULT
-            as usize,
-    };
+    #[repr(C)]
+    struct ShellDropSourceVtbl {
+        base__: IUnknown_Vtbl,
+        query_continue_drag: usize,
+        give_feedback: unsafe extern "system" fn(*mut core::ffi::c_void, DROPEFFECT) -> HRESULT,
+    }
+
+    const _: () = assert!(
+        std::mem::size_of::<ShellDropSourceVtbl>() == std::mem::size_of::<IDropSource_Vtbl>()
+    );
 
     unsafe extern "system" fn shell_drop_source_query_interface(
         this: *mut core::ffi::c_void,
@@ -1103,7 +1152,7 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
     unsafe extern "system" fn shell_drop_source_add_ref(this: *mut core::ffi::c_void) -> u32 {
         unsafe {
             let obj = &*(this as *const ShellDropSource);
-            (obj.ref_count.fetch_add(1, Ordering::Relaxed) + 1) as u32
+            obj.ref_count.fetch_add(1, Ordering::Relaxed) + 1
         }
     }
 
@@ -1115,7 +1164,7 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
                 let _ = Box::from_raw(this as *mut ShellDropSource);
                 0
             } else {
-                (prev - 1) as u32
+                prev - 1
             }
         }
     }
@@ -1142,11 +1191,29 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
         DRAGDROP_S_USEDEFAULTCURSORS
     }
 
+    static DROP_SOURCE_VTABLE: std::sync::OnceLock<ShellDropSourceVtbl> =
+        std::sync::OnceLock::new();
+    let drop_source_vtable = DROP_SOURCE_VTABLE.get_or_init(|| ShellDropSourceVtbl {
+        base__: IUnknown_Vtbl {
+            QueryInterface: shell_drop_source_query_interface,
+            AddRef: shell_drop_source_add_ref,
+            Release: shell_drop_source_release,
+        },
+        query_continue_drag: shell_drop_source_query_continue_drag as usize,
+        give_feedback: shell_drop_source_give_feedback,
+    });
+
     unsafe {
-        let ole_ok = OleInitialize(None).is_ok();
-        if !ole_ok {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        if OleInitialize(None).is_err() {
+            return false;
         }
+        struct OleGuard;
+        impl Drop for OleGuard {
+            fn drop(&mut self) {
+                unsafe { OleUninitialize() };
+            }
+        }
+        let _ole_guard = OleGuard;
 
         let pidls: Vec<*mut ITEMIDLIST> = paths
             .iter()
@@ -1159,45 +1226,45 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
             .filter(|p| !p.is_null())
             .collect();
         if pidls.is_empty() {
-            if ole_ok {
-                OleUninitialize();
-            }
             return false;
         }
+        struct PidlGuard(Vec<*mut ITEMIDLIST>);
+        impl Drop for PidlGuard {
+            fn drop(&mut self) {
+                for pidl in self.0.drain(..) {
+                    unsafe { ILFree(Some(pidl as *const ITEMIDLIST)) };
+                }
+            }
+        }
+        let pidls = PidlGuard(pidls);
 
-        let consts: Vec<*const ITEMIDLIST> = pidls.iter().map(|p| *p as *const ITEMIDLIST).collect();
+        let consts: Vec<*const ITEMIDLIST> = pidls.0.iter().map(|p| *p as *const ITEMIDLIST).collect();
         let data: windows::core::Result<IDataObject> =
             SHCreateDataObject(None, Some(&consts), None::<&IDataObject>);
         let drop_ptr = Box::into_raw(Box::new(ShellDropSource {
-            vtable: &DROP_SOURCE_VTABLE,
-            ref_count: AtomicI32::new(1),
+            vtable: drop_source_vtable as *const ShellDropSourceVtbl as *const IDropSource_Vtbl,
+            ref_count: AtomicU32::new(1),
         }));
         let drop_source: IDropSource = IDropSource::from_raw(drop_ptr as *mut core::ffi::c_void);
         let hwnd = MAIN_HWND.load(Ordering::Relaxed);
         let owner = (hwnd != 0).then_some(HWND(hwnd as *mut core::ffi::c_void));
 
-        let mut effect = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+        let allowed_effects = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
         let res = match data {
             Ok(d) => {
                 // Ensure cursor position is initialized before modal OLE drag loop.
                 let mut pt = POINT::default();
                 let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
-                SHDoDragDrop(owner, &d, Some(&drop_source), effect).map(|eff| {
-                    effect = eff;
-                    eff
-                })
+                // Release egui's mouse capture before handing the gesture to
+                // OLE; otherwise other windows may never receive the drop.
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                SHDoDragDrop(owner, &d, Some(&drop_source), allowed_effects)
             }
             Err(e) => Err(e),
         };
 
         drop(drop_source);
-        for p in pidls {
-            ILFree(Some(p as *const ITEMIDLIST));
-        }
-        if ole_ok {
-            OleUninitialize();
-        }
-        matches!(res, Ok(_) | Err(_)) && effect.0 != 0
+        matches!(res, Ok(effect) if effect.0 != 0)
     }
 }
 
@@ -1514,21 +1581,28 @@ pub fn default_file_manager_exe() -> Option<PathBuf> {
 
 fn apply_this_pc_keys(root: HKEY, launch_this_pc: &str, best_effort: bool) -> Result<(), String> {
     let desktop_cmd = format!(r"{THIS_PC_DESKTOP_CLSID}\shell\open\command");
+    let desktop_new_cmd = format!(r"{THIS_PC_DESKTOP_CLSID}\shell\opennewwindow\command");
     let win_e_cmd = format!(r"{THIS_PC_WIN_E_CLSID}\shell\opennewwindow\command");
 
     let r1 = set_with_backup(root, &desktop_cmd, None, launch_this_pc);
-    // Remove DelegateExecute so the Windows shell executes `command` instead of
-    // handing "This PC" off to stock Explorer's internal namespace delegate.
-    let r2 = delete_with_backup(root, &desktop_cmd, Some("DelegateExecute"));
+    // The shell checks for DelegateExecute on these namespace verbs.  Keep
+    // the value present but empty so the registered command is executed
+    // instead of dispatching the request to Explorer's namespace delegate.
+    let r2 = set_with_backup(root, &desktop_cmd, Some("DelegateExecute"), "");
 
-    let r3 = set_with_backup(root, &win_e_cmd, None, launch_this_pc);
-    let r4 = delete_with_backup(root, &win_e_cmd, Some("DelegateExecute"));
+    let r3 = set_with_backup(root, &desktop_new_cmd, None, launch_this_pc);
+    let r4 = set_with_backup(root, &desktop_new_cmd, Some("DelegateExecute"), "");
+
+    let r5 = set_with_backup(root, &win_e_cmd, None, launch_this_pc);
+    let r6 = set_with_backup(root, &win_e_cmd, Some("DelegateExecute"), "");
 
     if !best_effort {
         r1?;
         r2?;
         r3?;
         r4?;
+        r5?;
+        r6?;
     }
     Ok(())
 }
@@ -1545,7 +1619,7 @@ pub fn set_default_file_manager_in(exe: &Path, scope: DefaultScope) -> Result<()
     let root = root_of(scope);
     let exe = exe.to_string_lossy();
     let open = format!("\"{exe}\" \"%1\"");
-    let launch_this_pc = format!("\"{exe}\"");
+    let launch_this_pc = format!("\"{exe}\" --this-pc");
     for class in ["Directory", "Drive"] {
         let base = format!(r"Software\Classes\{class}\shell");
         reg_set_sz(root, &format!(r"{base}\{DFM_VERB}"), None, "Open in MyExplorer")?;
@@ -1563,7 +1637,10 @@ pub fn set_default_file_manager_in(exe: &Path, scope: DefaultScope) -> Result<()
     // folders (Control Panel...) are handed back to Explorer by the app.
     let folder = r"Software\Classes\Folder\shell\open\command";
     set_with_backup(root, folder, None, &open)?;
-    let _ = delete_with_backup(root, folder, Some("DelegateExecute"));
+    set_with_backup(root, folder, Some("DelegateExecute"), "")?;
+    let folder_explore = r"Software\Classes\Folder\shell\explore\command";
+    set_with_backup(root, folder_explore, None, &open)?;
+    set_with_backup(root, folder_explore, Some("DelegateExecute"), "")?;
 
     // "This PC" desktop icon ({20D04FE0-3AEA-1069-A2D8-08002B30309D}) + Win+E ({52205fd8-5dfb-447d-801a-d0b52f2e83e1}).
     // In HKLM, built-in CLSID keys may be locked by TrustedInstaller; apply to
@@ -1576,9 +1653,9 @@ pub fn set_default_file_manager_in(exe: &Path, scope: DefaultScope) -> Result<()
         DefaultScope::Machine => {
             let _ = apply_this_pc_keys(root, &launch_this_pc, true);
             let hkcu = root_of(DefaultScope::User);
-            let desktop_cmd = format!(r"{THIS_PC_DESKTOP_CLSID}\shell\open\command");
-            let _ = set_with_backup(hkcu, &desktop_cmd, None, &launch_this_pc);
-            let _ = delete_with_backup(hkcu, &desktop_cmd, Some("DelegateExecute"));
+            // Also install the current user's This PC overrides.  HKLM
+            // namespace CLSID keys are protected on some Windows builds.
+            apply_this_pc_keys(hkcu, &launch_this_pc, false)?;
         }
     }
     notify_assoc_changed();

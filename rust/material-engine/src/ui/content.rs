@@ -373,23 +373,66 @@ fn paint_item_bg(ui: &Ui, r: Rect, selected: bool, hovered: bool, focused: bool,
 }
 
 pub fn same_volume(paths: &[PathBuf], dest: &Path) -> bool {
-    let Some(first) = paths.first() else { return true };
+    if paths.is_empty() {
+        return true;
+    }
     #[cfg(windows)]
     {
-        let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_string_lossy().to_lowercase());
-        root(first) == root(dest)
+        let root = |p: &Path| {
+            p.components()
+                .next()
+                .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        };
+        let dest_root = root(dest);
+        paths.iter().all(|path| root(path) == dest_root)
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let dev = |p: &Path| std::fs::metadata(p).map(|m| m.dev()).ok();
-        let parent = first.parent().unwrap_or(first);
-        dev(parent) == dev(dest)
+        let dest_dev = dev(dest);
+        paths.iter().all(|path| dev(path) == dest_dev)
     }
     #[cfg(not(any(windows, unix)))]
     {
-        let _ = (first, dest);
+        let _ = (paths, dest);
         true
+    }
+}
+
+pub fn should_copy_on_drop(paths: &[PathBuf], dest: &Path, modifiers: egui::Modifiers) -> bool {
+    should_copy_on_drop_for_volume(same_volume(paths, dest), modifiers)
+}
+
+fn should_copy_on_drop_for_volume(same_volume: bool, modifiers: egui::Modifiers) -> bool {
+    if modifiers.shift {
+        false
+    } else {
+        modifiers.command || !same_volume
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::should_copy_on_drop_for_volume;
+    use egui::Modifiers;
+
+    #[test]
+    fn drop_action_uses_volume_and_modifiers() {
+        assert!(!should_copy_on_drop_for_volume(true, Modifiers::NONE));
+        assert!(should_copy_on_drop_for_volume(false, Modifiers::NONE));
+        assert!(should_copy_on_drop_for_volume(true, Modifiers::COMMAND));
+        assert!(!should_copy_on_drop_for_volume(false, Modifiers::SHIFT));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn mixed_volume_sources_default_to_copy() {
+        use super::same_volume;
+        use std::path::{Path, PathBuf};
+
+        let paths = [PathBuf::from(r"C:\first.txt"), PathBuf::from(r"D:\second.txt")];
+        assert!(!same_volume(&paths, Path::new(r"C:\target")));
     }
 }
 
@@ -434,6 +477,15 @@ fn handle_item(app: &mut App, ui: &Ui, resp: &Response, idx: u32, o: &Opts) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if resp.clicked() {
+        // A click on the file surface transfers keyboard ownership away from
+        // a previously focused address/search TextEdit.  Without this, egui
+        // continues to report keyboard input wanted and Explorer shortcuts
+        // (Ctrl+C/X/V, F2, Delete) never reach App::handle_keys.
+        ui.ctx().memory_mut(|memory| {
+            if let Some(focused) = memory.focused() {
+                memory.surrender_focus(focused);
+            }
+        });
         app.tabs[ti].rename_press = None;
         let now = Instant::now();
         let slow_rename = can_rename
@@ -489,7 +541,7 @@ fn handle_item(app: &mut App, ui: &Ui, resp: &Response, idx: u32, o: &Opts) {
             app.tabs[ti].loc.target_dir().map(Path::to_path_buf)
         };
         if let Some(dest) = dest {
-            let copy = (mods.command || !same_volume(&payload.paths, &dest)) && !mods.shift;
+            let copy = should_copy_on_drop(&payload.paths, &dest, mods);
             app.cmds.push(Cmd::Drop {
                 paths: payload.paths.clone(),
                 dest,
@@ -606,7 +658,7 @@ fn background(app: &mut App, ui: &Ui, bg: &Response, geo: &Geo, n: usize) {
     }
     if let Some(payload) = bg.dnd_release_payload::<DragPayload>() {
         if let Some(dest) = app.tabs[ti].loc.target_dir().map(Path::to_path_buf) {
-            let copy = (mods.command || !same_volume(&payload.paths, &dest)) && !mods.shift;
+            let copy = should_copy_on_drop(&payload.paths, &dest, mods);
             app.cmds.push(Cmd::Drop {
                 paths: payload.paths.clone(),
                 dest,
@@ -1365,7 +1417,7 @@ fn external_drop(app: &mut App, ui: &mut Ui) {
         if let Some(d) = dest {
             let paths: Vec<PathBuf> = dropped.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect();
             if !paths.is_empty() {
-                let copy = !same_volume(&paths, &d) || ui.input(|i| i.modifiers.command);
+                let copy = should_copy_on_drop(&paths, &d, ui.input(|i| i.modifiers));
                 app.cmds.push(Cmd::Drop { paths, dest: d, copy });
             }
         }

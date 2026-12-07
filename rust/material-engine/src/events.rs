@@ -69,6 +69,14 @@ pub enum AppEvent {
         dirs: u64,
         done: bool,
     },
+    DiskScanProgress {
+        id: u64,
+        progress: crate::disk_analyzer::DiskProgress,
+    },
+    DiskScanDone {
+        id: u64,
+        result: Result<crate::disk_analyzer::DiskAnalysis, String>,
+    },
     Preview(crate::preview::PreviewResult),
     Toast(String),
     /// Result of importing Windows Explorer's pinned items: (folders, files).

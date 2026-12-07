@@ -26,6 +26,10 @@ The Settings dialog is implemented in `rust/material-engine/src/ui/options.rs`. 
 
 Preferences are serialized in the SQLite settings table. Navigation width, side-pane width, split-pane tab assignments and split ratio are saved when resized or changed; pending settings are flushed on shutdown.
 
+## Patch08 fixes
+
+Patch08 adds Windows OLE drag-out for file selections, per-user This PC / Win+E file-manager overrides with restoration, window-wide Glass/Acrylic transparency, deferred native “Show more options”, path-bar clipboard actions, Open With cancellation handling, file-list Ctrl+C/X/V shortcuts, and a This PC Analyze disk command. See `PATCH08-CHANGELOG.md` for implementation details and the Windows test checklist.
+
 ## Imported components
 
 The imported split-view WPF source and blur-engine files are preserved under `third_party/` for traceability. Split view is ported natively to MyExplorer's Rust tab model in `src/ui/splitview.rs`. The blur engine's Solid/Glass/Acrylic mode behavior is applied to MyExplorer's own window through the Windows composition API. The Explorer-targeted COM registration scripts are reference material only: they are not executed by the application or installer and are not used to inject into or alter the stock Windows shell.

@@ -283,7 +283,7 @@ fn default_file_manager(app: &mut App, ui: &mut Ui) {
     };
     let is_default = scope.is_some();
     let mut enabled = is_default;
-    if widgets::switch_row(ui, t("Use MyExplorer as the default for folders and drives"), &mut enabled) && can {
+    if widgets::switch_row(ui, t("Use MyExplorer as the default for folders, drives and This PC"), &mut enabled) && can {
         app.cmds.push(Cmd::DefaultFileManager { set: enabled, machine: false });
         ui.ctx().data_mut(|d| d.remove::<(f64, Option<bool>)>(id));
     }
