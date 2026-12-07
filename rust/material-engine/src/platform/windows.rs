@@ -1063,12 +1063,16 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
 
     static DROP_SOURCE_VTABLE: IDropSource_Vtbl = IDropSource_Vtbl {
         base__: IUnknown_Vtbl {
-            QueryInterface: shell_drop_source_query_interface,
-            AddRef: shell_drop_source_add_ref,
-            Release: shell_drop_source_release,
+            QueryInterface: shell_drop_source_query_interface as usize,
+            AddRef: shell_drop_source_add_ref as usize,
+            Release: shell_drop_source_release as usize,
         },
-        QueryContinueDrag: shell_drop_source_query_continue_drag,
-        GiveFeedback: shell_drop_source_give_feedback,
+        QueryContinueDrag: shell_drop_source_query_continue_drag
+            as unsafe extern "system" fn(*mut core::ffi::c_void, BOOL, u32) -> HRESULT
+            as usize,
+        GiveFeedback: shell_drop_source_give_feedback
+            as unsafe extern "system" fn(*mut core::ffi::c_void, DROPEFFECT) -> HRESULT
+            as usize,
     };
 
     unsafe extern "system" fn shell_drop_source_query_interface(
