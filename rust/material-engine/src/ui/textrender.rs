@@ -53,7 +53,7 @@ pub fn resolve(pref: TextRendering) -> Params {
             // Windows: smoothing off -> sharp; ClearType -> crisp with its contrast.
             Some((false, _, _)) => resolve(TextRendering::Sharp),
             Some((true, true, contrast)) => {
-                let c = (contrast.clamp(1000, 2200) as f32) / 1000.0; // default 1.4
+                let c = (contrast.clamp(1000, 2200) as f32) / 1000.0_f32; // default 1.4
                 Params { gamma_light: (1.15 / c * 1.0).clamp(0.55, 1.15), ..resolve(TextRendering::ClearType) }
             }
             Some((true, false, _)) => resolve(TextRendering::Smooth),
