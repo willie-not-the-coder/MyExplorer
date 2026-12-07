@@ -59,7 +59,7 @@ impl Palette {
 
 pub fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+    Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), a.a())
 }
 
 // ---------------------------------------------------------------------------
@@ -261,13 +261,9 @@ fn corner_radius_for_windows(
     windows_11_or_later: bool,
 ) -> u8 {
     match style {
-        // Default follows the actual Windows baseline: Windows 11 has
-        // rounded surfaces, while Windows 10 uses square native corners.
         crate::settings::CornerStyle::Default => {
             if windows_11_or_later { requested.clamp(8, 12) } else { 0 }
         }
-        // Rounded is an explicit cross-version override. Keep a visibly soft
-        // radius for small controls, rows and inputs as well as large surfaces.
         crate::settings::CornerStyle::Rounded => requested.saturating_add(4).max(6).min(12),
         crate::settings::CornerStyle::Square => 0,
     }
@@ -308,6 +304,8 @@ pub fn apply(ctx: &egui::Context, p: &Palette, corner_style: crate::settings::Co
     };
     v.dark_mode = p.dark;
     v.override_text_color = None;
+    // Preserve p's alpha channel so Glass/Acrylic allow DWM backdrop blur
+    // through surfaces while Solid stays fully opaque.
     v.panel_fill = p.bg;
     v.window_fill = p.surface_container;
     v.window_stroke = Stroke::new(1.0, p.outline_variant.gamma_multiply(0.6));

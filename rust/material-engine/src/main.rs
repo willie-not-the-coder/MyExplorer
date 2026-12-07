@@ -69,17 +69,19 @@ impl eframe::App for Shell {
         #[cfg(windows)]
         {
             let appearance = (app.s.material, app.s.corner_style, app.is_dark(&ctx));
-            // SetWindowCompositionAttribute/DWM calls are native window mutations,
-            // not frame operations. Repeating them at 60-144 Hz can stall or
-            // destabilize borderless windows on some Windows/GPU combinations.
+            // DWM/composition mutations are applied once after the first frame
+            // and whenever material, corner style, or dark mode changes.
             if self.window_handle_set && app.first_frame_done && self.last_appearance != Some(appearance) {
-                // Do not mutate DWM/User32 composition attributes while eframe
-                // is creating and painting the first frame. The first window
-                // is visible before custom material effects are applied.
                 startup::log("native window appearance: apply begin");
+                ctx.send_viewport_cmd(egui::ViewportCommand::Transparent(
+                    appearance.0 != settings::MaterialMode::Solid,
+                ));
                 platform::apply_window_appearance(appearance.0, appearance.1, appearance.2);
                 self.last_appearance = Some(appearance);
-                startup::log(format!("native window appearance: applied {:?}/{:?}/dark={}", appearance.0, appearance.1, appearance.2));
+                startup::log(format!(
+                    "native window appearance: applied {:?}/{:?}/dark={}",
+                    appearance.0, appearance.1, appearance.2
+                ));
             } else if self.window_handle_set && !app.first_frame_done {
                 ctx.request_repaint_after(Duration::from_millis(120));
             }
@@ -290,9 +292,6 @@ fn set_windows_app_user_model_id() {
     use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 
     let app_id: Vec<u16> = "MyExplorer.Desktop".encode_utf16().chain(std::iter::once(0)).collect();
-    // AppUserModelID controls taskbar grouping and which installed product icon
-    // Windows associates with this process. Keep it identical across portable
-    // and installed launches to avoid a blank/generic taskbar tile.
     match unsafe { SetCurrentProcessExplicitAppUserModelID(PCWSTR::from_raw(app_id.as_ptr())) } {
         Ok(()) => startup::log("Windows AppUserModelID set to MyExplorer.Desktop"),
         Err(error) => startup::log(format!("could not set Windows AppUserModelID: {error}")),
@@ -306,7 +305,6 @@ fn main() -> eframe::Result {
     startup::log(format!("process start; version={}; args_count={}", env!("CARGO_PKG_VERSION"), std::env::args_os().count()));
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     startup::log(format!("executable={:?}; current_dir={:?}", std::env::current_exe().ok(), std::env::current_dir().ok()));
-    // Elevated helper (default file manager for every user): do it and exit.
     let str_args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     if let Some(code) = platform::elevated_entry(&str_args) {
         std::process::exit(code);
@@ -335,7 +333,6 @@ fn main() -> eframe::Result {
             }
         }
     }
-    // Virtual folders (Control Panel...) sent by the Folder verb: Explorer's job.
     if platform::forward_to_explorer(&args) {
         startup::log("virtual-folder request forwarded to Windows Explorer");
         return Ok(());
@@ -354,9 +351,6 @@ fn main() -> eframe::Result {
     let s = settings::Settings::load();
     startup::log(format!("settings load completed in {:?}; corner_style={:?}; material={:?}", settings_started.elapsed(), s.corner_style, s.material));
     let size = s.window_size.unwrap_or([1280.0, 780.0]);
-    // Solid mode does not need a layered/transparent HWND. Creating a normal
-    // opaque window by default avoids the fragile alpha path on some Windows
-    // graphics drivers; Glass/Acrylic still opt into transparency.
     let transparent_window = s.material != settings::MaterialMode::Solid;
     startup::log(format!("window creation config: transparent={transparent_window}; material={:?}", s.material));
     let viewport = egui::ViewportBuilder::default()

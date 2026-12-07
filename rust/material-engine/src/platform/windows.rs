@@ -1341,6 +1341,18 @@ fn set_with_backup(root: HKEY, subkey: &str, name: Option<&str>, value: &str) ->
     reg_set_sz(root, subkey, name, value)
 }
 
+fn delete_with_backup(root: HKEY, subkey: &str, name: Option<&str>) -> Result<(), String> {
+    let id = format!("{subkey}|{}", name.unwrap_or(""));
+    if reg_get_sz(root, BACKUP_KEY, Some(&id)).is_none() {
+        let prev = match reg_get_typed(root, subkey, name) {
+            Some((ty, v)) => format!("{ty}\u{2}{v}"),
+            None => ABSENT.to_string(),
+        };
+        reg_set_sz(root, BACKUP_KEY, Some(&id), &prev)?;
+    }
+    reg_delete_value(root, subkey, name)
+}
+
 fn notify_assoc_changed() {
     use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
@@ -1376,6 +1388,27 @@ pub fn default_file_manager_exe() -> Option<PathBuf> {
     default_file_manager().map(|(e, _)| e)
 }
 
+fn apply_this_pc_keys(root: HKEY, launch_this_pc: &str, best_effort: bool) -> Result<(), String> {
+    let desktop_cmd = format!(r"{THIS_PC_DESKTOP_CLSID}\shell\open\command");
+    let win_e_cmd = format!(r"{THIS_PC_WIN_E_CLSID}\shell\opennewwindow\command");
+
+    let r1 = set_with_backup(root, &desktop_cmd, None, launch_this_pc);
+    // Remove DelegateExecute so the Windows shell executes `command` instead of
+    // handing "This PC" off to stock Explorer's internal namespace delegate.
+    let r2 = delete_with_backup(root, &desktop_cmd, Some("DelegateExecute"));
+
+    let r3 = set_with_backup(root, &win_e_cmd, None, launch_this_pc);
+    let r4 = delete_with_backup(root, &win_e_cmd, Some("DelegateExecute"));
+
+    if !best_effort {
+        r1?;
+        r2?;
+        r3?;
+        r4?;
+    }
+    Ok(())
+}
+
 /// Registers `exe` as the file manager in `scope` (Machine needs elevation:
 /// see [`run_elevated`]).
 pub fn set_default_file_manager_in(exe: &Path, scope: DefaultScope) -> Result<(), String> {
@@ -1406,21 +1439,22 @@ pub fn set_default_file_manager_in(exe: &Path, scope: DefaultScope) -> Result<()
     // folders (Control Panel...) are handed back to Explorer by the app.
     let folder = r"Software\Classes\Folder\shell\open\command";
     set_with_backup(root, folder, None, &open)?;
-    set_with_backup(root, folder, Some("DelegateExecute"), "")?;
+    let _ = delete_with_backup(root, folder, Some("DelegateExecute"));
 
     // "This PC" desktop icon ({20D04FE0-3AEA-1069-A2D8-08002B30309D}) + Win+E ({52205fd8-5dfb-447d-801a-d0b52f2e83e1}).
-    // Note: in HKLM, Windows protects built-in CLSID keys with TrustedInstaller ACLs,
-    // so treat HKLM CLSID writes as best-effort instead of failing the whole registration.
-    let clsid_targets = [
-        format!(r"{THIS_PC_DESKTOP_CLSID}\shell\open\command"),
-        format!(r"{THIS_PC_WIN_E_CLSID}\shell\opennewwindow\command"),
-    ];
-    for cmd in &clsid_targets {
-        let r1 = set_with_backup(root, cmd, None, &launch_this_pc);
-        let r2 = set_with_backup(root, cmd, Some("DelegateExecute"), "");
-        if scope == DefaultScope::User {
-            r1?;
-            r2?;
+    // In HKLM, built-in CLSID keys may be locked by TrustedInstaller; apply to
+    // HKLM best-effort and also apply THIS_PC_DESKTOP_CLSID to HKCU so the
+    // current user's desktop "This PC" shortcut opens MyExplorer reliably.
+    match scope {
+        DefaultScope::User => {
+            apply_this_pc_keys(root, &launch_this_pc, false)?;
+        }
+        DefaultScope::Machine => {
+            let _ = apply_this_pc_keys(root, &launch_this_pc, true);
+            let hkcu = root_of(DefaultScope::User);
+            let desktop_cmd = format!(r"{THIS_PC_DESKTOP_CLSID}\shell\open\command");
+            let _ = set_with_backup(hkcu, &desktop_cmd, None, &launch_this_pc);
+            let _ = delete_with_backup(hkcu, &desktop_cmd, Some("DelegateExecute"));
         }
     }
     notify_assoc_changed();

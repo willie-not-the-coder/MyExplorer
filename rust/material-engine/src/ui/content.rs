@@ -81,6 +81,13 @@ fn paint_icon(ui: &Ui, rect: Rect, e: &FileEntry, o: &Opts, p: &Palette, alpha: 
             }
         }
     }
+    if o.system_icons && !e.is_dir && !e.is_virtual() {
+        let px = (rect.height() * o.ppp).round().max(1.0) as u32;
+        if let Some(tex) = crate::thumbs::get_sized(e, true, px, false) {
+            paint_thumb(ui, rect, &tex, alpha, p, false);
+            return;
+        }
+    }
     icons::paint_entry_icon(ui.painter(), rect, e, p, alpha);
 }
 
@@ -272,15 +279,18 @@ fn files(app: &mut App, ui: &mut Ui) {
 /// at the exact designed pixel size (16 px small icons in Details / List,
 /// like Explorer) so they stay crisp.
 fn thumb_for(o: &Opts, e: &FileEntry, size: f32, big: bool) -> Option<TextureHandle> {
+    let px = (size * o.ppp).round().max(1.0) as u32;
     if !o.thumbs {
+        if o.system_icons && !e.is_dir && !e.is_virtual() {
+            return crate::thumbs::get_sized(e, true, px, false);
+        }
         return None;
     }
     let own_icon = matches!(e.kind(), FileKind::Executable | FileKind::Shortcut);
     if !big && !o.system_icons && !own_icon {
         return None;
     }
-    let px = (size * o.ppp).round().max(1.0) as u32;
-    crate::thumbs::get_sized(e, o.system_icons, px, big)
+    crate::thumbs::get_sized(e, o.system_icons, px, big || o.system_icons)
 }
 
 /// Paints a texture fitted (aspect preserved) into `area`, bottom-centered.
