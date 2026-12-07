@@ -1068,7 +1068,7 @@ pub fn start_native_drag(paths: &[PathBuf]) -> bool {
             Release: shell_drop_source_release,
         },
         QueryContinueDrag: shell_drop_source_query_continue_drag as usize,
-        GiveFeedback: shell_drop_source_give_feedback as usize,
+        GiveFeedback: shell_drop_source_give_feedback,
     };
 
     unsafe extern "system" fn shell_drop_source_query_interface(
