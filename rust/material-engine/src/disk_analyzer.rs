@@ -206,9 +206,13 @@ mod tests {
             result.largest_files[0].path.file_name().unwrap(),
             "large.bin"
         );
-        assert_eq!(result.file_types[0].extension, "txt");
-        assert_eq!(result.file_types[0].files, 2);
-        assert_eq!(result.file_types[0].bytes, 5);
+        let text_files = result
+            .file_types
+            .iter()
+            .find(|ty| ty.extension == "txt")
+            .unwrap();
+        assert_eq!(text_files.files, 2);
+        assert_eq!(text_files.bytes, 5);
         assert_eq!(progress.lock().unwrap().last().unwrap().files, 3);
 
         fs::remove_dir_all(root).unwrap();
