@@ -20,7 +20,7 @@ pub const COMMAND_HEIGHT: f32 = ADDRESS_HEIGHT;
 pub fn address_row(app: &mut App, ui: &mut Ui) {
     let p = app.pal;
     let rect = ui.max_rect();
-    ui.painter().rect_filled(rect, 0, p.bg);
+    ui.painter().rect_filled(rect, 0, p.address_surface);
     let ti = app.active;
     let (can_back, can_fwd, can_up) = {
         let t = &app.tabs[ti];
@@ -144,7 +144,7 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
     let base_painter = ui.painter().clone();
     let editing = app.tabs[ti].address_edit.is_some();
     let bar_radius = widgets::ui_radius(20);
-    base_painter.rect_filled(bar, bar_radius, if editing { p.surface_lowest } else { p.surface_high });
+    if editing { base_painter.rect_filled(bar, bar_radius, p.surface_lowest); }
     // Keep the entire path field visually separated from the toolbar at all
     // scales; the outline is repainted after the hover layer below.
     if editing {
@@ -494,7 +494,7 @@ fn suggestions(text: &str, show_hidden: bool) -> Vec<String> {
 pub fn command_bar(app: &mut App, ui: &mut Ui) {
     let p = app.pal;
     let rect = ui.max_rect();
-    ui.painter().rect_filled(rect, 0, p.bg);
+    ui.painter().rect_filled(rect, 0, p.command_surface);
     ui.painter().hline(rect.x_range(), rect.max.y - 0.5, Stroke::new(1.0, p.outline_variant.gamma_multiply(0.5)));
     let mut child = ui.new_child(
         egui::UiBuilder::new()

@@ -58,7 +58,7 @@ pub fn root(app: &mut App, ui: &mut Ui) {
             .resizable(true)
             .default_size(app.s.nav_width)
             .size_range(150.0..=520.0)
-            .frame(Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: 6, bottom: 0 }))
+            .frame(Frame::NONE.inner_margin(Margin { left: 0, right: 0, top: 6, bottom: 0 }))
             .show_separator_line(false)
             .show(ui, |ui| navpane::show(app, ui));
         let w = r.response.rect.width();
@@ -72,7 +72,7 @@ pub fn root(app: &mut App, ui: &mut Ui) {
             .resizable(true)
             .default_size(app.s.pane_width)
             .size_range(200.0..=900.0)
-            .frame(Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 8, top: 8, bottom: 0 }))
+            .frame(Frame::NONE.inner_margin(Margin { left: 0, right: 8, top: 8, bottom: 0 }))
             .show_separator_line(false)
             .show(ui, |ui| sidepane::show(app, ui));
         let w = r.response.rect.width();
@@ -83,7 +83,7 @@ pub fn root(app: &mut App, ui: &mut Ui) {
     }
     let right = if app.s.preview_pane || app.s.details_pane { 6 } else { 10 };
     CentralPanel::default()
-        .frame(Frame::NONE.fill(p.bg).inner_margin(Margin {
+        .frame(Frame::NONE.inner_margin(Margin {
             left: if app.s.nav_pane { 4 } else { 10 },
             right,
             top: 8,

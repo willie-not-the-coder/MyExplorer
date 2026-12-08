@@ -29,7 +29,7 @@ struct Row<'a> {
 pub fn show(app: &mut App, ui: &mut Ui) {
     let p = app.pal;
     let rect = ui.max_rect();
-    ui.painter().rect_filled(rect, 0, p.bg);
+    ui.painter().rect_filled(rect, 0, p.sidebar_surface);
     egui::ScrollArea::vertical()
         .id_salt("navpane")
         .auto_shrink(false)

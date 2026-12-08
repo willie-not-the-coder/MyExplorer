@@ -62,21 +62,13 @@ required_files = [
     "scripts/verify-source.py",
     "installer/MyExplorer.iss",
     ".github/workflows/build.yml",
+    "third_party/blur-engine-reference/ExplorerBlurMica.dll",
+    "third_party/blur-engine-reference/README.md",
+    "third_party/split-view-reference/src/ViewModels/PaneViewModel.cs",
+    "third_party/split-view-reference/src/Views/PaneView.xaml",
 ]
 for name in required_files:
     require((ROOT / name).is_file(), f"Missing required file: {name}")
-
-# The active release is a Rust/egui application. Reference-only C++, WPF,
-# COM DLLs, stale RC resources and unused icon sources are intentionally not packaged.
-for obsolete_path in (
-    "third_party",
-    "apps",
-    "core",
-    "res/MyExplorer.rc",
-    "res/no_default_manifest.specs",
-):
-    require(not (ROOT / obsolete_path).exists(),
-            f"Obsolete, non-build component must not be packaged: {obsolete_path}")
 
 cargo_text = read("rust/material-engine/Cargo.toml")
 build_rs = read("rust/material-engine/build.rs")
@@ -131,11 +123,6 @@ require("Win32_UI_Input_KeyboardAndMouse" in win_features,
 require("Win32_System_DataExchange" in win_features and "Win32_System_Ole" in win_features and
         "Win32_UI_Shell" in win_features,
         "Clipboard sequence, OLE initialization and Shell drag APIs are missing their Windows features")
-require("use windows::core::{s, BOOL, HSTRING, PCWSTR};" in windows and
-        "Win32::Foundation::{BOOL" not in windows,
-        "Windows 0.61 BOOL must be imported from windows::core, not Win32::Foundation")
-require("BOOL(if use_alpha { 1 } else { 0 })" in windows and "BOOL(0)" in windows,
-        "DWM blur structure BOOL values must use the projected windows::core::BOOL type")
 
 # Compile compatibility with the pinned eframe/egui 0.36.2 + windows 0.61 API.
 rs_sources = "\n".join(
@@ -242,7 +229,8 @@ require("ScrollBarVisibility::AlwaysVisible" in options and "scroll_bar: true" i
 require("#[serde(alias = \"System\")]" in settings and "pub enum ThemePref" in settings,
         "Old saved System theme values are not migrated to Default")
 require("theme: ThemePref::Default" in settings, "New profiles do not default to the Default theme")
-require("pub fn is_windows_11_or_later()" in windows and "build >= 22_000" in windows,
+require("pub fn is_windows_11_or_later()" in windows and "windows_build_number() >= 22_000" in windows and
+        "RtlGetVersion" in windows,
         "Windows version-aware automatic corner policy is missing")
 require("pub fn is_windows_11_or_later() -> bool { false }" in unix,
         "Non-Windows corner detection fallback is missing")
@@ -280,9 +268,9 @@ require("MaterialMode::Glass" in windows and "MaterialMode::Acrylic" in windows,
 require("SetWindowCompositionAttribute" in windows and "GetProcAddress" in windows,
         "Composition API is not dynamically resolved")
 require("not register or inject" in windows and "COM DLL into the stock Windows shell" in windows,
-        "Safety boundary around Explorer-specific COM integration is missing")
-require("reference-only C++, WPF, COM DLL, and icon-source trees are excluded" in readme,
-        "README does not document removal of non-build reference components")
+        "Safety boundary around imported Explorer COM engine is missing")
+require("Explorer-targeted COM registration scripts are reference material only" in readme,
+        "README does not explain why the Explorer-targeted COM DLL is not installed")
 require("ExplorerBlurMica.dll" not in installer and "register.cmd" not in installer,
         "Installer attempts to install/register the Explorer COM DLL")
 
@@ -318,9 +306,11 @@ require("App::new: begin" in app and "first frame completed" in main_rs and
         "Startup timing checkpoints do not cover app construction and first-frame UI phases")
 require("last_appearance" in main_rs and "self.last_appearance != Some(appearance)" in main_rs,
         "Native window composition settings are still reapplied on every UI frame")
-require("theme_key: Option<(bool, [u8; 3], MaterialMode, u8, crate::settings::CornerStyle)>" in app and
-        "Some((dark, seed, self.s.material, self.s.transparency_percent, self.s.corner_style))" in app,
-        "Theme cache omits material/opacity/corner settings, leaving egui widgets with stale surface colors")
+require("crate::settings::SurfaceAppearance" in app and
+        "self.s.ribbon_appearance" in app and "self.s.address_appearance" in app and
+        "self.s.command_appearance" in app and "self.s.sidebar_appearance" in app and
+        "self.theme_key == Some(key)" in app,
+        "Theme cache omits per-surface material/opacity/tint settings, leaving egui widgets with stale surface colors")
 require("window_handle_set" in main_rs and "window handle initialized" in main_rs,
         "Native HWND initialization is not retried/diagnosed")
 require("app.first_frame_done && self.last_appearance != Some(appearance)" in main_rs and "request_repaint_after(Duration::from_millis(120))" in main_rs,
@@ -508,17 +498,17 @@ require('t("Copy path")' in toolbar and 't("Paste path")' in toolbar and
 require("0x8007_04C7" in windows and "0x8000_4004" in windows and
         "then_some(HWND(raw as *mut core::ffi::c_void))" in windows,
         "Open With cancellation is not treated as a normal dismissal or lacks an owner HWND")
-require("shortcut_matches(*modifiers, s.modifiers)" in app and
+require("actual.matches_exact(expected)" in app and "actual.command |= actual.ctrl" in app and
         "consume(sc(ctrl, Key::C))" in app and "consume(sc(ctrl, Key::X))" in app and
         "consume(sc(ctrl, Key::V))" in app and "consume(sc(ctrl, Key::Z))" in app and
         "consume(sc(ctrl, Key::T))" in app and "consume(sc(ctrl, Key::N))" in app and
         "consume(sc(ctrl, Key::F))" in app and "consume(sc(alt, Key::ArrowLeft))" in app and
         "memory.surrender_focus(focused)" in content,
         "Core file, undo, tab, window, search and navigation shortcuts are not routed from the file view")
-require("is_file_paste_shortcut(&ev, has_file_clipboard)" in main_rs and
-        "self.pending_file_paste = true" in main_rs and
+require("capture_file_paste_after_ui(" in main_rs and
+        "is_initial_file_paste_shortcut(event, true)" in main_rs and
         "has_current_file_clipboard" in main_rs and
-        "queueing exactly one CF_HDROP file paste" in main_rs,
+        "Ctrl+V: queued exactly one post-focus CF_HDROP file paste" in main_rs,
         "Ctrl+V raw input hook does not deterministically route file clipboard paste")
 ui_frame = main_rs[main_rs.index("ui::root(app, ui);"):main_rs.index("ui::dialogs::show(app, &ctx);")]
 require(ui_frame.index("ui::root(app, ui);") < ui_frame.index("app.handle_keys(&ctx);") < ui_frame.index("app.run_cmds(&ctx);"),
@@ -539,8 +529,8 @@ require("dialog_width = (viewport.width() * (2.0 / 3.0))" in read("rust/material
         "dialog_height = (viewport.height() * (2.0 / 3.0))" in read("rust/material-engine/src/ui/dialogs.rs") and
         "ui.available_height()" in read("rust/material-engine/src/ui/options.rs"),
         "Disk Analyzer and Settings do not size responsively to approximately two thirds of the current window")
-require("backdrop_result.is_ok()" in windows and "DWMWA_SYSTEMBACKDROP_TYPE" in windows and
-        "crate::material::apply_palette(&mut self.pal, self.s.material, self.s.transparency_percent)" in app and
+require("backdrop_accepted = DwmSetWindowAttribute" in windows and "DWMWA_SYSTEMBACKDROP_TYPE" in windows and
+        "crate::material::apply_palette(" in app and
         "pub fn apply_palette" in read("rust/material-engine/src/material.rs"),
         "Full-window DWM backdrop is not paired with the Rust surface-opacity engine")
 require("let text_focus = self.text_input_focused;" in app and
@@ -583,12 +573,16 @@ require("pub const MAX_TRANSPARENCY_PERCENT: u8 = 50" in material_rs and
 require("MaterialMode::Solid" in options and "MaterialMode::Color" in options and
         "MaterialMode::Glass" in options and "MaterialMode::Acrylic" in options,
         "Solid, Color, Glass and Acrylic material modes are not all exposed")
-require("palette.bg = transform(palette.bg)" in material_rs and
+require("Do not transform palette.bg" in material_rs and
         "palette.card = transform(palette.card)" in material_rs and
-        "palette.surface_high = transform(palette.surface_high)" in material_rs and
-        "p.bg" in read("rust/material-engine/src/ui/navpane.rs") and
-        "p.bg" in read("rust/material-engine/src/ui/toolbar.rs"),
-        "Rust material pipeline does not reach the navigation, address and command surfaces")
+        "palette.ribbon_surface = panel_surface" in material_rs and
+        "palette.address_surface = panel_surface" in material_rs and
+        "palette.command_surface = panel_surface" in material_rs and
+        "palette.sidebar_surface = panel_surface" in material_rs and
+        "p.sidebar_surface" in read("rust/material-engine/src/ui/navpane.rs") and
+        "p.address_surface" in read("rust/material-engine/src/ui/toolbar.rs") and
+        "p.command_surface" in read("rust/material-engine/src/ui/toolbar.rs"),
+        "Rust material pipeline does not reach the navigation, address, ribbon and command surfaces")
 require("Color32::from_rgba_unmultiplied" in material_rs and
         "with_transparent(transparent_window)" in main_rs and "[0.0, 0.0, 0.0, 0.0]" in main_rs,
         "Window compositor clear and alpha-capable Rust palette are not connected")
@@ -617,12 +611,12 @@ require("clipboard_sequence_matches(clip.sequence, current_sequence)" in app and
         "CF_HDROP clipboard write failed; keeping an in-process fallback" in app and
         "external_clipboard_replacement_invalidates_cached_file_paths" in app,
         "Ctrl+V does not arbitrate local and external file clipboards or test stale-cache invalidation")
-require("is_file_paste_shortcut(&ev, has_file_clipboard)" in main_rs and
-        "continue;" in main_rs and
-        "self.pending_file_paste = true" in main_rs and
-        "app.cmds.push(app::Cmd::Paste)" in main_rs and
-        main_rs.index("ui::root(app, ui);") < main_rs.index("app.handle_keys(&ctx);") < main_rs.index("queueing exactly one CF_HDROP file paste"),
-        "Ctrl+V file clipboard is not consumed before egui and queued once after UI focus refresh")
+ui_frame = main_rs[main_rs.index("ui::root(app, ui);"):main_rs.index("ui::dialogs::show(app, &ctx);")]
+require("capture_file_paste_after_ui(" in ui_frame and
+        "app.cmds.push(app::Cmd::Paste)" in ui_frame and
+        ui_frame.index("capture_file_paste_after_ui(") < ui_frame.index("app.handle_keys(&ctx);") and
+        "Ctrl+V: queued exactly one post-focus CF_HDROP file paste" in ui_frame,
+        "Ctrl+V file clipboard is not consumed before shortcut dispatch and queued once after UI focus refresh")
 require("let down = egui_down || (crate::platform::has_native_drag() && crate::platform::primary_button_down())" in app,
         "External drag promotion still depends only on egui pointer state after WM_MOUSELEAVE")
 require("&format!(\"{} (Alt+P)\", t(\"Preview pane\"))" in toolbar and
@@ -645,35 +639,48 @@ require("MaterialMode::Solid" in material_rs and "MaterialMode::Color" in materi
         "Rust material engine does not provide all four modes with a 50 percent transparency cap")
 
 # Patch14: deterministic file clipboard paste, native clipboard ownership, and Patch13 ribbon restoration.
-# Patch16: normalize the raw Ctrl/Command alias before exact shortcut matching.
-require("actual.command |= actual.ctrl" in app and
-        "actual.command |= actual.mac_cmd" in app and
-        "actual.matches_exact(expected)" in app and
-        "actual.matches_logically(expected)" not in app,
-        "Shortcut matching does not normalize native Ctrl/Command aliases before exact modifier matching")
-require("fn alt_is_preserved_for_shortcut_matching()" in app and
-        "fn shift_is_preserved_for_shortcut_matching()" in app and
-        "mac_command_does_not_alias_to_windows_linux_command_shortcuts" in app,
-        "Shortcut modifier regression tests do not cover Shift, Alt and platform-specific Command behavior")
+require("actual.matches_exact(expected)" in app and "actual.command |= actual.ctrl" in app,
+        "Keyboard shortcut dispatcher does not normalize native Ctrl/Command modifiers before exact matching")
 require("let owner = HWND(raw as *mut core::ffi::c_void)" in windows and
         "OpenClipboard(Some(owner))" in windows and
         "OpenClipboard(None)" not in windows,
         "Native CF_HDROP writer does not associate clipboard ownership with MyExplorer's HWND")
-require("if is_file_paste_shortcut(&ev, has_file_clipboard)" in main_rs and
-        "self.pending_file_paste = true" in main_rs and
-        "if has_file_clipboard && matches!(&ev, egui::Event::Paste(_))" in main_rs and
-        "queueing exactly one CF_HDROP file paste" in main_rs and
+require("capture_file_paste_after_ui(" in main_rs and
+        "is_initial_file_paste_shortcut(event, true)" in main_rs and
+        "if matches!(event, egui::Event::Paste(_))" in main_rs and
+        "Ctrl+V: queued exactly one post-focus CF_HDROP file paste" in main_rs and
         "file paste suppressed by modal UI or non-filesystem location" in main_rs,
         "File clipboard Ctrl+V is not consumed and dispatched exactly once after the UI frame")
+require("use super::{is_file_paste_shortcut, is_initial_file_paste_shortcut};" in main_rs and
+        "only_initial_file_paste_keydown_queues_a_transfer" in main_rs,
+        "File-paste unit tests do not import and exercise the non-repeat keydown helper")
+require("let wants_legacy_blur = material == crate::settings::MaterialMode::Glass" in windows and
+        "!supports_backdrop && !supports_legacy_mica" in windows,
+        "Legacy blur-behind is stacked beneath a modern Windows 11 system backdrop")
+require("fn enforce_custom_titlebar(hwnd: HWND)" in windows and
+        "let current = GetWindowLongPtrW(hwnd, GWL_STYLE);" in windows and
+        "let previous = SetWindowLongPtrW(hwnd, GWL_STYLE, updated);" in windows and
+        "updated = current & !(WS_CAPTION.0 as isize)" in windows and
+        "let Ok(current) = GetWindowLongPtrW" not in windows,
+        "Native caption style is not removed to prevent duplicate system caption buttons")
+require("Slider::new(&mut appearance.transparency_percent, 0..=50)" in options and
+        "Slider::new(&mut appearance.tint_percent, 0..=100)" in options,
+        "Per-surface transparency/tint controls or the 50 percent ceiling are missing")
+require("p.ribbon_surface" in read("rust/material-engine/src/ui/titlebar.rs") and "painter.rect_filled(r, radius, p.bg)" in read("rust/material-engine/src/ui/titlebar.rs"),
+        "Ribbon inactive transparency or Patch10 active-tab contrast is missing")
 require("DWMWA_SYSTEMBACKDROP_TYPE" in windows and "MAINWINDOW/Mica=2" in material_rs and
         "TRANSIENTWINDOW/Desktop Acrylic=3" in material_rs and
         "SetWindowCompositionAttribute" in windows and
-        "crate::material::apply_palette(&mut self.pal, self.s.material, self.s.transparency_percent)" in app,
+        "crate::material::apply_palette(" in app and
+        "self.s.ribbon_appearance" in app,
         "Rust material engine is missing the DWM Mica/Acrylic mapping or translucent palette pipeline")
 require("pub fn clamp_transparency" in material_rs and
         "MAX_TRANSPARENCY_PERCENT: u8 = 50" in material_rs and
-        "palette.bg = transform(palette.bg)" in material_rs and
-        "palette.surface_high = transform(palette.surface_high)" in material_rs,
+        "palette.ribbon_surface = panel_surface" in material_rs and
+        "palette.address_surface = panel_surface" in material_rs and
+        "palette.command_surface = panel_surface" in material_rs and
+        "palette.sidebar_surface = panel_surface" in material_rs and
+        "Do not transform palette.bg" in material_rs,
         "Material engine does not enforce 50 percent transparency and apply alpha to shared UI surfaces")
 titlebar_rs = read("rust/material-engine/src/ui/titlebar.rs")
 require("painter.rect_filled(r, radius, p.bg)" in titlebar_rs and

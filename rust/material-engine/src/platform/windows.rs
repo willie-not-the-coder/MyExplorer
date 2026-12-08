@@ -38,21 +38,89 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-/// Detect Windows 11+ from the installed build number (22000 and later).
-/// `CornerStyle::Default` uses the native OS shape: rounded on Windows 11+,
-/// square on Windows 10 and older.
-pub fn is_windows_11_or_later() -> bool {
-    static IS_WINDOWS_11_PLUS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *IS_WINDOWS_11_PLUS.get_or_init(|| {
+/// Eframe creates this window without decorations and MyExplorer paints its
+/// own caption controls. Reassert the borderless style after DWM backdrop
+/// changes; otherwise some Windows builds can restore the native caption and
+/// draw a second minimize/maximize/close button group.
+fn enforce_custom_titlebar(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, WS_CAPTION,
+        SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_NOACTIVATE,
+    };
+    unsafe {
+        // Use the windows-rs typed GWL_STYLE/WS_CAPTION constants. The raw
+        // integer index does not match windows 0.61's WINDOW_LONG_PTR_INDEX.
+        let current = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let updated = current & !(WS_CAPTION.0 as isize);
+        if current != updated {
+            // The windows 0.61 projection follows the native API here: both
+            // GetWindowLongPtrW and SetWindowLongPtrW return isize directly,
+            // not Result<isize>. A zero previous value indicates failure for
+            // this non-zero caption style.
+            let previous = SetWindowLongPtrW(hwnd, GWL_STYLE, updated);
+            if previous == 0 {
+                crate::startup::log("SetWindowLongPtrW returned zero while removing caption style");
+                return;
+            }
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0, 0, 0, 0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+#[repr(C)]
+struct RtlOsVersionInfoW {
+    size: u32,
+    major: u32,
+    minor: u32,
+    build: u32,
+    platform: u32,
+    service_pack: [u16; 128],
+}
+
+/// Read the real kernel build number. GetVersionEx and manifest-dependent
+/// version APIs can lie to unpackaged desktop processes, so use RtlGetVersion
+/// from ntdll and keep a registry fallback for restricted environments.
+pub fn windows_build_number() -> u32 {
+    static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *BUILD.get_or_init(|| unsafe {
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        let dll = HSTRING::from("ntdll.dll");
+        if let Ok(module) = GetModuleHandleW(PCWSTR(dll.as_ptr())) {
+            if let Some(proc) = GetProcAddress(module, s!("RtlGetVersion")) {
+                type RtlGetVersionFn = unsafe extern "system" fn(*mut RtlOsVersionInfoW) -> i32;
+                let get_version: RtlGetVersionFn = std::mem::transmute(proc);
+                let mut info = RtlOsVersionInfoW {
+                    size: std::mem::size_of::<RtlOsVersionInfoW>() as u32,
+                    major: 0,
+                    minor: 0,
+                    build: 0,
+                    platform: 0,
+                    service_pack: [0; 128],
+                };
+                if get_version(&mut info) == 0 && info.build > 0 {
+                    return info.build;
+                }
+            }
+        }
         use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
         reg_get_sz(
             HKEY_LOCAL_MACHINE,
             r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
             Some("CurrentBuildNumber"),
         )
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .is_some_and(|build| build >= 22_000)
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .unwrap_or(0)
     })
+}
+
+/// `CornerStyle::Default` follows native Windows 11 corner availability.
+pub fn is_windows_11_or_later() -> bool {
+    windows_build_number() >= 22_000
 }
 
 pub fn system_locale() -> String {
@@ -608,29 +676,20 @@ pub fn set_main_window(hwnd: isize) {
     MAIN_HWND.store(hwnd, Ordering::Relaxed);
     // Borderless window: ask DWM for Windows 11 rounded corners and the
     // native drop shadow (errors are ignored on older Windows versions).
-    use windows::Win32::Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE,
-        DWMWCP_ROUND,
-    };
-    use windows::Win32::UI::Controls::MARGINS;
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
     let h = HWND(hwnd as *mut core::ffi::c_void);
+    enforce_custom_titlebar(h);
     unsafe {
-        let pref = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(
-            h,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &pref as *const _ as *const core::ffi::c_void,
-            std::mem::size_of_val(&pref) as u32,
-        );
-        let m = MARGINS {
-            // Extend the DWM surface through the complete client area.  A
-            // one-pixel frame only exposed blur around transient popups.
-            cxLeftWidth: -1,
-            cxRightWidth: -1,
-            cyTopHeight: -1,
-            cyBottomHeight: -1,
-        };
-        let _ = DwmExtendFrameIntoClientArea(h, &m);
+        // Native corner preferences are supported on Windows 11 and later.
+        if windows_build_number() >= 22_000 {
+            let pref = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                h,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &pref as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&pref) as u32,
+            );
+        }
     }
 }
 
@@ -663,29 +722,53 @@ pub fn apply_window_appearance(
     dark: bool,
 ) {
     use windows::Win32::Graphics::Dwm::{
-        DwmEnableBlurBehindWindow, DwmSetWindowAttribute, DWM_BLURBEHIND, DWM_BB_ENABLE,
+        DwmEnableBlurBehindWindow, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWM_BLURBEHIND, DWM_BB_ENABLE,
         DWMWINDOWATTRIBUTE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
     };
+    use windows::Win32::UI::Controls::MARGINS;
     let raw = MAIN_HWND.load(Ordering::Relaxed);
     if raw == 0 {
         return;
     }
     let hwnd = HWND(raw as *mut core::ffi::c_void);
+    enforce_custom_titlebar(hwnd);
     unsafe {
         let use_alpha = material != crate::settings::MaterialMode::Solid;
+        let wants_blur = matches!(
+            material,
+            crate::settings::MaterialMode::Glass | crate::settings::MaterialMode::Acrylic
+        );
+        let build = windows_build_number();
+        let supports_backdrop = build >= 22_621;
+        let supports_legacy_mica = (22_000..22_621).contains(&build);
+        // Do not stack the legacy DWM blur effect under a modern system
+        // backdrop: on Windows 11 it can wash out Mica/Acrylic and make the
+        // panel alpha appear almost opaque. Keep it only for pre-11 Glass.
+        let wants_legacy_blur = material == crate::settings::MaterialMode::Glass
+            && !supports_backdrop && !supports_legacy_mica;
 
-        // DwmEnableBlurBehindWindow makes DWM honor the window's per-pixel
-        // alpha on Windows versions before the newer redirection-bitmap flag.
-        // Windows 8+ no longer renders the old Aero blur, but Microsoft still
-        // documents this call as the compatibility path for alpha composition.
+        // DWM's negative margins create a full-client "sheet of glass". Reset
+        // the margins in Solid mode so stale alpha composition cannot remain
+        // after the user switches back to an opaque window.
+        let margins = if use_alpha {
+            MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 }
+        } else {
+            MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 }
+        };
+        if let Err(error) = DwmExtendFrameIntoClientArea(hwnd, &margins) {
+            crate::startup::log(format!("DWM client-frame extension failed: {error}"));
+        }
+
+        // The legacy blur-behind path is only enabled for Glass/Acrylic. Color
+        // mode is tinted translucency without a blur filter.
         let mut blur = DWM_BLURBEHIND::default();
         blur.dwFlags = DWM_BB_ENABLE;
-        blur.fEnable = BOOL(if use_alpha { 1 } else { 0 });
+        blur.fEnable = BOOL(if wants_legacy_blur { 1 } else { 0 });
         blur.hRgnBlur = HRGN::default();
         blur.fTransitionOnMaximized = BOOL(0);
         if let Err(error) = DwmEnableBlurBehindWindow(hwnd, &blur) {
-            crate::startup::log(format!("DWM blur-behind alpha registration failed: {error}"));
+            crate::startup::log(format!("DWM blur-behind registration failed: {error}"));
         }
 
         // Windows 11 24H2 (build 26100) introduced the explicit redirection
@@ -711,28 +794,44 @@ pub fn apply_window_appearance(
             std::mem::size_of_val(&dark_value) as u32,
         );
 
-        let supports_system_backdrop = supports_system_backdrop();
-        let plan = crate::material::native_backdrop_plan(material, supports_system_backdrop);
-        let backdrop_type = plan.system_backdrop_type;
-        let backdrop_result = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            &backdrop_type as *const _ as *const core::ffi::c_void,
-            std::mem::size_of_val(&backdrop_type) as u32,
-        );
+        let plan = crate::material::native_backdrop_plan(material, supports_backdrop);
+        let mut backdrop_accepted = false;
 
-        // DWMSBT_MAINWINDOW is Mica; DWMSBT_TRANSIENTWINDOW is Desktop Acrylic.
-        // If DWM rejects the backdrop (or the OS is older), use AccentPolicy's
-        // blur-behind/acrylic compatibility path from the same material plan.
+        // Public DWMWA_SYSTEMBACKDROP_TYPE is supported from Windows 11 22H2.
+        // Mica is MAINWINDOW (2), Desktop Acrylic is TRANSIENTWINDOW (3), and
+        // switching to Solid/Color explicitly selects NONE (1).
+        if supports_backdrop {
+            let backdrop_type = plan.system_backdrop_type;
+            backdrop_accepted = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                &backdrop_type as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&backdrop_type) as u32,
+            ).is_ok();
+        } else if (22_000..22_621).contains(&build) {
+            // Windows 11 21H2 shipped the undocumented Mica switch (1029).
+            // Always write it so switching from Glass to Solid/Color/Acrylic
+            // also clears a previously enabled Mica backdrop.
+            let mica_enabled = BOOL(if material == crate::settings::MaterialMode::Glass { 1 } else { 0 });
+            let mica_result = DwmSetWindowAttribute(
+                hwnd,
+                DWMWINDOWATTRIBUTE(1029),
+                &mica_enabled as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&mica_enabled) as u32,
+            );
+            backdrop_accepted = material == crate::settings::MaterialMode::Glass && mica_result.is_ok();
+        }
+
         let modern_material = matches!(
             material,
             crate::settings::MaterialMode::Glass | crate::settings::MaterialMode::Acrylic
-        ) && plan.system_backdrop_type != 1;
-        let accent_state = if modern_material && backdrop_result.is_ok() {
-            crate::startup::log(format!("DWM material backdrop accepted: mode={material:?}, type={backdrop_type}"));
+        ) && (supports_backdrop || ((22_000..22_621).contains(&build)
+            && material == crate::settings::MaterialMode::Glass));
+        let accent_state = if modern_material && backdrop_accepted {
+            crate::startup::log(format!("DWM material backdrop accepted: mode={material:?}, build={build}"));
             0
         } else {
-            crate::startup::log(format!("DWM material backdrop unavailable: mode={material:?}; using AccentPolicy state {}", plan.accent_state));
+            crate::startup::log(format!("DWM backdrop unavailable: mode={material:?}, build={build}; using AccentPolicy state {}", plan.accent_state));
             plan.accent_state
         };
         let tint_alpha = if material == crate::settings::MaterialMode::Acrylic {
@@ -759,17 +858,21 @@ pub fn apply_window_appearance(
             size: std::mem::size_of::<AccentPolicy>(),
         };
         // SetWindowCompositionAttribute is not exposed as a stable SDK import.
-        if let Ok(module) = windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR(
-            HSTRING::from("user32.dll").as_ptr(),
-        )) {
-            if let Some(raw_proc) = windows::Win32::System::LibraryLoader::GetProcAddress(
-                module,
-                s!("SetWindowCompositionAttribute"),
-            ) {
-                type SetWindowCompositionAttributeFn =
-                    unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> i32;
-                let call: SetWindowCompositionAttributeFn = std::mem::transmute(raw_proc);
-                let _ = call(hwnd, &mut data);
+        // Use it only for legacy/disabled fallback states: setting AccentPolicy
+        // to DISABLED over a modern DWM backdrop can cancel the modern effect.
+        if accent_state != 0 || !modern_material {
+            if let Ok(module) = windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR(
+                HSTRING::from("user32.dll").as_ptr(),
+            )) {
+                if let Some(raw_proc) = windows::Win32::System::LibraryLoader::GetProcAddress(
+                    module,
+                    s!("SetWindowCompositionAttribute"),
+                ) {
+                    type SetWindowCompositionAttributeFn =
+                        unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> i32;
+                    let call: SetWindowCompositionAttributeFn = std::mem::transmute(raw_proc);
+                    let _ = call(hwnd, &mut data);
+                }
             }
         }
 
@@ -787,37 +890,20 @@ pub fn apply_window_appearance(
             std::mem::size_of_val(&pref) as u32,
         );
     }
+    // Some DWM backdrop changes refresh non-client style; retain only the
+    // custom controls painted by ui::titlebar and avoid duplicate system buttons.
+    enforce_custom_titlebar(hwnd);
 }
 
 /// DWMWA_SYSTEMBACKDROP_TYPE was introduced in Windows 11 22H2 (build 22621).
 /// Value 2 is Mica; value 3 is Desktop Acrylic per Microsoft's DWM enum.
 pub fn supports_system_backdrop() -> bool {
-    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *SUPPORTED.get_or_init(|| {
-        use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
-        reg_get_sz(
-            HKEY_LOCAL_MACHINE,
-            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
-            Some("CurrentBuildNumber"),
-        )
-        .and_then(|value| value.trim().parse::<u32>().ok())
-        .is_some_and(|build| build >= 22_621)
-    })
+    windows_build_number() >= 22_621
 }
 
 /// DWMWA_REDIRECTIONBITMAP_ALPHA is available starting with Windows 11 build 26100.
 pub fn supports_redirection_bitmap_alpha() -> bool {
-    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *SUPPORTED.get_or_init(|| {
-        use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
-        reg_get_sz(
-            HKEY_LOCAL_MACHINE,
-            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
-            Some("CurrentBuildNumber"),
-        )
-        .and_then(|value| value.trim().parse::<u32>().ok())
-        .is_some_and(|build| build >= 26_100)
-    })
+    windows_build_number() >= 26_100
 }
 
 pub fn send_to_bluetooth(_paths: &[PathBuf]) -> Result<(), String> {

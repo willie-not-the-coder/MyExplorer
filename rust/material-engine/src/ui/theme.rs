@@ -30,8 +30,13 @@ pub struct Palette {
     pub warning: Color32,
     pub scrim: Color32,
     pub shadow: Color32,
-    /// Window chrome background (title bar, toolbars, navigation pane).
+    /// Opaque semantic background used for active ribbon tabs and controls.
     pub bg: Color32,
+    /// Independently composited window chrome surfaces.
+    pub ribbon_surface: Color32,
+    pub address_surface: Color32,
+    pub command_surface: Color32,
+    pub sidebar_surface: Color32,
     /// Background of the main content card.
     pub card: Color32,
     pub folder: Color32,
@@ -206,6 +211,10 @@ pub fn palette(seed: [u8; 3], dark: bool) -> Palette {
             scrim: Color32::from_black_alpha(90),
             shadow: Color32::from_black_alpha(40),
             bg: n(94.0),
+            ribbon_surface: n(90.0),
+            address_surface: n(94.0),
+            command_surface: n(94.0),
+            sidebar_surface: n(94.0),
             card: n(99.0),
             folder: Color32::from_rgb(0xF2, 0xB7, 0x05),
             folder_dark: Color32::from_rgb(0xD9, 0x9A, 0x00),
@@ -238,6 +247,10 @@ pub fn palette(seed: [u8; 3], dark: bool) -> Palette {
             scrim: Color32::from_black_alpha(140),
             shadow: Color32::from_black_alpha(90),
             bg: n(10.0),
+            ribbon_surface: n(4.0),
+            address_surface: n(10.0),
+            command_surface: n(10.0),
+            sidebar_surface: n(10.0),
             card: n(14.0),
             folder: Color32::from_rgb(0xFF, 0xC8, 0x3D),
             folder_dark: Color32::from_rgb(0xE0, 0xA4, 0x1A),

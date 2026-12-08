@@ -73,6 +73,28 @@ pub enum MaterialMode {
 
 /// Where new windows / tabs open (Explorer: "Open File Explorer to").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SurfaceAppearance {
+    /// Transparency of the surface, limited to 0..=50 percent.
+    pub transparency_percent: u8,
+    /// Strength of the accent tint, limited to 0..=100 percent.
+    pub tint_percent: u8,
+}
+
+impl Default for SurfaceAppearance {
+    fn default() -> Self {
+        Self { transparency_percent: 42, tint_percent: 18 }
+    }
+}
+
+impl SurfaceAppearance {
+    pub fn clamp(&mut self) {
+        self.transparency_percent = self.transparency_percent.min(50);
+        self.tint_percent = self.tint_percent.min(100);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StartPage {
     Home,
     ThisPc,
@@ -183,8 +205,13 @@ pub struct Settings {
     pub corner_style: CornerStyle,
     /// Native backdrop mode; Solid is the conservative default.
     pub material: MaterialMode,
-    /// User-selected transparency, clamped to 0..=50 percent.
+    /// Global content-card transparency, clamped to 0..=50 percent.
     pub transparency_percent: u8,
+    /// Independent material controls for each major chrome surface.
+    pub ribbon_appearance: SurfaceAppearance,
+    pub address_appearance: SurfaceAppearance,
+    pub command_appearance: SurfaceAppearance,
+    pub sidebar_appearance: SurfaceAppearance,
     pub restore_tabs: bool,
     pub favorites: Vec<Favorite>,
     pub fav_bar: bool,
@@ -281,6 +308,10 @@ impl Default for Settings {
             corner_style: CornerStyle::Rounded,
             material: MaterialMode::Solid,
             transparency_percent: 25,
+            ribbon_appearance: SurfaceAppearance::default(),
+            address_appearance: SurfaceAppearance::default(),
+            command_appearance: SurfaceAppearance::default(),
+            sidebar_appearance: SurfaceAppearance::default(),
             restore_tabs: true,
             favorites: Vec::new(),
             fav_bar: true,
@@ -437,6 +468,10 @@ impl Settings {
                 self.corner_style = d.corner_style;
                 self.material = d.material;
                 self.transparency_percent = d.transparency_percent;
+                self.ribbon_appearance = d.ribbon_appearance;
+                self.address_appearance = d.address_appearance;
+                self.command_appearance = d.command_appearance;
+                self.sidebar_appearance = d.sidebar_appearance;
             }
             OptCat::Advanced => {
                 self.update_check = d.update_check;

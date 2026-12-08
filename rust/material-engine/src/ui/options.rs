@@ -6,7 +6,7 @@
 use crate::app::{App, Cmd};
 use crate::i18n::{t, Lang};
 use crate::model::ViewMode;
-use crate::settings::{Accent, CornerStyle, MaterialMode, CopyEngine, OptCat, StartPage, ThemePref, ACCENTS};
+use crate::settings::{Accent, CornerStyle, MaterialMode, SurfaceAppearance, CopyEngine, OptCat, StartPage, ThemePref, ACCENTS};
 use crate::ui::icons::{self, Icon};
 use crate::ui::{theme, widgets};
 use crate::util;
@@ -605,6 +605,24 @@ fn copy(app: &mut App, ui: &mut Ui) {
     note(ui, t("During a transfer: pause / resume, skip the current file, cancel, and see the list of files. Failed files can be retried at the end."));
 }
 
+fn surface_appearance_controls(ui: &mut Ui, label: &str, appearance: &mut SurfaceAppearance, enabled: bool) {
+    group(ui, label);
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(t("Transparency"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add(egui::Slider::new(&mut appearance.transparency_percent, 0..=50).suffix("%").show_value(true));
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.label(t("Tint strength"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add(egui::Slider::new(&mut appearance.tint_percent, 0..=100).suffix("%").show_value(true));
+            });
+        });
+    });
+}
+
 fn appearance(app: &mut App, ui: &mut Ui) {
     // Split Appearance into explicit sub-pages so themes, accent/surfaces, and
     // fonts are discoverable and do not become one long, mixed settings list.
@@ -709,7 +727,11 @@ fn appearance(app: &mut App, ui: &mut Ui) {
                     });
                 });
             });
-            note(ui, t("Manual transparency is limited to 50%. The material covers the title bar, address bar, command bar, navigation sidebar, side pane and content surfaces. Windows compositor support affects blur quality."));
+            note(ui, t("Manual transparency is limited to 50%. Panel opacity and tint can be tuned independently. Windows compositor support affects blur quality."));
+            surface_appearance_controls(ui, t("Ribbon"), &mut app.s.ribbon_appearance, app.s.material != MaterialMode::Solid);
+            surface_appearance_controls(ui, t("Address bar"), &mut app.s.address_appearance, app.s.material != MaterialMode::Solid);
+            surface_appearance_controls(ui, t("Command bar"), &mut app.s.command_appearance, app.s.material != MaterialMode::Solid);
+            surface_appearance_controls(ui, t("Sidebar"), &mut app.s.sidebar_appearance, app.s.material != MaterialMode::Solid);
         }
         _ => {
             use crate::settings::FontFamilyChoice;

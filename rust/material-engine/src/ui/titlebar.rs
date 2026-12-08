@@ -32,9 +32,9 @@ pub fn location_icon(loc: &Location) -> (Icon, Option<Color32>) {
 }
 
 pub fn strip_color(p: &theme::Palette) -> Color32 {
-    // Use the same alpha-capable base surface as the address, ribbon and
-    // navigation panels so the material engine is visible through the chrome.
-    p.bg
+    // The inactive ribbon strip is translucent, while tab_ui keeps the active
+    // tab on the original opaque p.bg surface exactly as Patch10 did.
+    p.ribbon_surface
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {

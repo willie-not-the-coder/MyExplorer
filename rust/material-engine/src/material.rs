@@ -81,27 +81,68 @@ fn with_alpha(color: Color32, alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
 }
 
-fn color_tint(color: Color32, accent: Color32) -> Color32 {
-    // Keep the Color material recognizable as an accent-tinted glass surface,
-    // while keeping text and foreground roles fully opaque.
-    theme::blend(color, accent, 0.10)
+fn surface_tint(color: Color32, accent: Color32, tint_percent: u8) -> Color32 {
+    let strength = tint_percent.min(100) as f32 / 100.0;
+    theme::blend(color, accent, strength)
 }
 
-/// Apply a bounded alpha/tint to the shared palette's actual background roles.
-/// Foreground text, icons, error/success states and shadows remain opaque.
-pub fn apply_palette(palette: &mut Palette, mode: MaterialMode, transparency_percent: u8) {
-    let alpha = surface_alpha(mode, transparency_percent);
+/// Build a single, independently composited panel surface. The manual
+/// transparency control is clamped to 50%, so every non-solid panel keeps at
+/// least 50% foreground opacity. Solid mode is always opaque.
+pub fn panel_surface(
+    base: Color32,
+    mode: MaterialMode,
+    appearance: crate::settings::SurfaceAppearance,
+    accent: Color32,
+) -> Color32 {
+    if mode == MaterialMode::Solid {
+        return Color32::from_rgb(base.r(), base.g(), base.b());
+    }
+    let transparency = appearance.transparency_percent.min(MAX_TRANSPARENCY_PERCENT);
+    let alpha = surface_alpha(mode, transparency);
+    let tinted = if mode == MaterialMode::Color || appearance.tint_percent > 0 {
+        surface_tint(base, accent, appearance.tint_percent)
+    } else {
+        base
+    };
+    with_alpha(tinted, alpha)
+}
+
+/// Apply the common content material and prepare independent chrome surfaces.
+/// `bg` intentionally remains opaque: the selected ribbon tab uses that role,
+/// matching Patch10's original tab hierarchy. Each major panel is painted once
+/// with its own `*_surface` color to avoid stacked-alpha darkening.
+pub fn apply_palette(
+    palette: &mut Palette,
+    mode: MaterialMode,
+    transparency_percent: u8,
+    ribbon: crate::settings::SurfaceAppearance,
+    address: crate::settings::SurfaceAppearance,
+    command: crate::settings::SurfaceAppearance,
+    sidebar: crate::settings::SurfaceAppearance,
+) {
     let accent = palette.primary;
+    let global_alpha = surface_alpha(mode, transparency_percent);
     let transform = |color: Color32| {
         let tinted = if mode == MaterialMode::Color {
-            color_tint(color, accent)
+            surface_tint(color, accent, 18)
         } else {
             color
         };
-        with_alpha(tinted, alpha)
+        with_alpha(tinted, global_alpha)
     };
 
-    palette.bg = transform(palette.bg);
+    // Do not transform palette.bg: Patch10's selected ribbon tab is an opaque
+    // foreground surface and must remain visually distinct from the strip.
+    palette.ribbon_surface = panel_surface(
+        if palette.dark { palette.surface_lowest } else { palette.surface_highest },
+        mode, ribbon, accent,
+    );
+    palette.address_surface = panel_surface(palette.bg, mode, address, accent);
+    palette.command_surface = panel_surface(palette.bg, mode, command, accent);
+    palette.sidebar_surface = panel_surface(palette.bg, mode, sidebar, accent);
+
+    // Content and popup surfaces continue to use the global material control.
     palette.card = transform(palette.card);
     palette.surface = transform(palette.surface);
     palette.surface_lowest = transform(palette.surface_lowest);
@@ -112,9 +153,7 @@ pub fn apply_palette(palette: &mut Palette, mode: MaterialMode, transparency_per
     palette.primary_container = transform(palette.primary_container);
     palette.secondary_container = transform(palette.secondary_container);
     palette.error_container = transform(palette.error_container);
-    // Keep separators legible while allowing them to participate in the
-    // material stack rather than painting a solid strip over the backdrop.
-    palette.outline_variant = with_alpha(palette.outline_variant, alpha.saturating_add(32));
+    palette.outline_variant = with_alpha(palette.outline_variant, global_alpha.saturating_add(32));
 }
 
 #[cfg(test)]

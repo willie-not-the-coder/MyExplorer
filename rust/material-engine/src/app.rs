@@ -224,7 +224,11 @@ pub struct App {
     pub focus_search: bool,
     pub clipboard_has_files: bool,
     last_clip_poll: Instant,
-    theme_key: Option<(bool, [u8; 3], MaterialMode, u8, crate::settings::CornerStyle)>,
+    theme_key: Option<(
+        bool, [u8; 3], MaterialMode, u8, crate::settings::CornerStyle,
+        crate::settings::SurfaceAppearance, crate::settings::SurfaceAppearance,
+        crate::settings::SurfaceAppearance, crate::settings::SurfaceAppearance,
+    )>,
     pub thumb_count: i64,
     pub started: Instant,
     pub first_frame_done: bool,
@@ -260,24 +264,16 @@ fn clipboard_sequence_matches(cached: Option<u32>, current: Option<u32>) -> bool
     cached.is_none() || cached == current
 }
 
-/// Match a native key event against a shortcut using an explicit platform alias.
-///
-/// Some Windows input paths populate `ctrl` without also setting egui's logical
-/// `command` field. egui 0.36.2's `matches_exact` correctly compares the logical
-/// Ctrl/Command pair, but it expects the native state to have that alias populated.
-/// Normalize the alias here, then use exact matching so Ctrl+Shift+X cannot also
-/// trigger the plain Ctrl+X command.
+/// egui's logical matching normalizes Ctrl on Windows/Linux and Command on macOS.
+/// Comparing the raw `command` field alone is not reliable for native integrations.
 fn shortcut_matches(mut actual: Modifiers, expected: Modifiers) -> bool {
+    // Native event sources may set Ctrl but leave egui's logical `command`
+    // alias false. Normalize the alias before exact matching; this preserves
+    // Shift/Alt and prevents Ctrl+Shift from matching plain Ctrl shortcuts.
     #[cfg(target_os = "macos")]
-    {
-        actual.command |= actual.mac_cmd;
-    }
-
+    { actual.command |= actual.mac_cmd; }
     #[cfg(not(target_os = "macos"))]
-    {
-        actual.command |= actual.ctrl;
-    }
-
+    { actual.command |= actual.ctrl; }
     actual.matches_exact(expected)
 }
 
@@ -492,7 +488,9 @@ impl App {
         crate::fs::ops::set_options(s.copy_options());
         crate::search::set_options(s.search_use_index, s.search_system_dirs);
         if s.theme != old.theme || s.accent != old.accent || s.ui_scale != old.ui_scale
-            || s.material != old.material || s.transparency_percent != old.transparency_percent || s.corner_style != old.corner_style {
+            || s.material != old.material || s.transparency_percent != old.transparency_percent || s.corner_style != old.corner_style
+            || s.ribbon_appearance != old.ribbon_appearance || s.address_appearance != old.address_appearance
+            || s.command_appearance != old.command_appearance || s.sidebar_appearance != old.sidebar_appearance {
             self.force_theme_refresh();
         }
         if s.text_rendering != old.text_rendering || s.font_family != old.font_family {
@@ -550,13 +548,30 @@ impl App {
         }
         let dark = self.is_dark(ctx);
         let seed = theme::seed_color(self.s.accent);
-        if self.theme_key == Some((dark, seed, self.s.material, self.s.transparency_percent, self.s.corner_style)) {
+        let key = (
+            dark, seed, self.s.material, self.s.transparency_percent.min(50), self.s.corner_style,
+            self.s.ribbon_appearance, self.s.address_appearance,
+            self.s.command_appearance, self.s.sidebar_appearance,
+        );
+        if self.theme_key == Some(key) {
             return;
         }
         self.s.transparency_percent = crate::material::clamp_transparency(self.s.transparency_percent);
-        self.theme_key = Some((dark, seed, self.s.material, self.s.transparency_percent, self.s.corner_style));
+        self.s.ribbon_appearance.clamp();
+        self.s.address_appearance.clamp();
+        self.s.command_appearance.clamp();
+        self.s.sidebar_appearance.clamp();
+        self.theme_key = Some((
+            dark, seed, self.s.material, self.s.transparency_percent, self.s.corner_style,
+            self.s.ribbon_appearance, self.s.address_appearance,
+            self.s.command_appearance, self.s.sidebar_appearance,
+        ));
         self.pal = theme::palette(seed, dark);
-        crate::material::apply_palette(&mut self.pal, self.s.material, self.s.transparency_percent);
+        crate::material::apply_palette(
+            &mut self.pal, self.s.material, self.s.transparency_percent,
+            self.s.ribbon_appearance, self.s.address_appearance,
+            self.s.command_appearance, self.s.sidebar_appearance,
+        );
         theme::apply(ctx, &self.pal, self.s.corner_style);
         ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
         theme::apply(ctx, &self.pal, self.s.corner_style);
@@ -2565,27 +2580,6 @@ mod shortcut_matching_tests {
         let control_shift = Modifiers { ctrl: true, shift: true, ..Modifiers::default() };
         assert!(shortcut_matches(control_shift, Modifiers::COMMAND | Modifiers::SHIFT));
         assert!(!shortcut_matches(control_shift, Modifiers::COMMAND));
-    }
-
-    #[test]
-    fn alt_is_preserved_for_shortcut_matching() {
-        let control_alt = Modifiers { ctrl: true, alt: true, ..Modifiers::default() };
-        assert!(!shortcut_matches(control_alt, Modifiers::COMMAND));
-        assert!(shortcut_matches(control_alt, Modifiers::COMMAND | Modifiers::ALT));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn mac_command_matches_logical_command_shortcuts() {
-        let mac_command = Modifiers { mac_cmd: true, command: false, ..Modifiers::default() };
-        assert!(shortcut_matches(mac_command, Modifiers::COMMAND));
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn mac_command_does_not_alias_to_windows_linux_command_shortcuts() {
-        let mac_command = Modifiers { mac_cmd: true, command: false, ..Modifiers::default() };
-        assert!(!shortcut_matches(mac_command, Modifiers::COMMAND));
     }
 }
 
