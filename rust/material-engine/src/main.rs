@@ -17,7 +17,6 @@ mod i18n;
 mod imaging;
 mod index;
 mod model;
-mod material;
 mod platform;
 mod preview;
 mod search;
@@ -40,7 +39,7 @@ struct Shell {
     app: app::App,
     last_geometry: Option<([f32; 2], bool)>,
     window_handle_set: bool,
-    last_appearance: Option<(settings::MaterialMode, u8, settings::CornerStyle, bool)>,
+    last_appearance: Option<(settings::WindowEffectSettings, settings::CornerStyle, bool)>,
     /// A file Ctrl+V captured before egui consumes the raw input. It is
     /// dispatched once after this frame has recalculated the active text focus.
     pending_file_paste: bool,
@@ -53,7 +52,7 @@ struct Shell {
     /// command before DWM/titlebar styles are reasserted.
     viewport_transparent: bool,
     native_appearance_pending: bool,
-    last_window_state: Option<(bool, bool)>,
+    last_window_state: Option<bool>,
 }
 
 fn persisted_window_size(inner_rect: Option<egui::Rect>, zoom_factor: f32) -> Option<[f32; 2]> {
@@ -317,43 +316,35 @@ impl eframe::App for Shell {
         app.apply_theme(&ctx);
         #[cfg(windows)]
         {
-            let appearance = (app.s.material, app.s.transparency_percent.min(50), app.s.corner_style, app.is_dark(&ctx));
-            let (maximized, fullscreen) = ctx.input(|i| {
-                let viewport = i.viewport();
-                (viewport.maximized.unwrap_or(false), viewport.fullscreen.unwrap_or(false))
-            });
-            let window_state = (maximized, fullscreen);
-            let desired_transparency = appearance.0 != settings::MaterialMode::Solid;
+            let dark = app.is_dark(&ctx);
+            let appearance = (app.s.window_effect(dark), app.s.corner_style, dark);
+            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            let window_state = maximized;
+            let desired_transparency = appearance.0.mode != settings::WindowEffectMode::Disabled;
 
             if self.window_handle_set {
                 // Changing eframe's transparent swapchain can touch Win32
                 // styles. Let the queued viewport command land at the end of
-                // this frame, then reapply DWM and the custom caption on the
-                // next frame. This prevents winit from restoring native
-                // caption controls after our first style pass.
+                // this frame, then reapply Flutter-Acrylic and the custom
+                // caption on the next frame.
                 if desired_transparency != self.viewport_transparent {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Transparent(desired_transparency));
-                    // Keep winit's borderless setting explicit when the
-                    // transparency swapchain is recreated; the next frame
-                    // reasserts all native caption/system-menu style bits.
                     ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
                     self.viewport_transparent = desired_transparency;
                     self.native_appearance_pending = true;
                     startup::log(format!(
-                        "viewport transparency transition queued: material={:?}, transparent={desired_transparency}; native style will be reapplied next frame",
-                        appearance.0
+                        "window-effect swapchain transition queued: mode={:?}, transparent={desired_transparency}; HWND effect will be reapplied next frame",
+                        appearance.0.mode
                     ));
                     ctx.request_repaint();
                 } else if self.native_appearance_pending {
-                    platform::apply_window_appearance(
-                        appearance.0, appearance.1, appearance.2, appearance.3, maximized, fullscreen,
-                    );
+                    platform::apply_window_effect(appearance.0, appearance.2, appearance.1, maximized);
                     self.last_appearance = Some(appearance);
                     self.last_window_state = Some(window_state);
                     self.native_appearance_pending = false;
                     startup::log(format!(
-                        "native window appearance reapplied after viewport transition: mode={:?}, maximized={maximized}, fullscreen={fullscreen}",
-                        appearance.0
+                        "Flutter Acrylic effect reapplied after viewport transition: mode={:?}, maximized={maximized}",
+                        appearance.0.mode
                     ));
                 } else if self.last_appearance != Some(appearance)
                     || self.last_window_state != Some(window_state)
@@ -361,17 +352,15 @@ impl eframe::App for Shell {
                 {
                     let state_changed = self.last_window_state != Some(window_state);
                     let style_repair = !platform::custom_titlebar_ready();
-                    platform::apply_window_appearance(
-                        appearance.0, appearance.1, appearance.2, appearance.3, maximized, fullscreen,
-                    );
+                    platform::apply_window_effect(appearance.0, appearance.2, appearance.1, maximized);
                     self.last_appearance = Some(appearance);
                     self.last_window_state = Some(window_state);
                     if style_repair {
                         self.themed_frames = 0;
                     }
                     startup::log(format!(
-                        "native window appearance applied: mode={:?}, state_changed={state_changed}, style_repair={style_repair}, maximized={maximized}, fullscreen={fullscreen}",
-                        appearance.0
+                        "Flutter Acrylic effect applied: mode={:?}, state_changed={state_changed}, style_repair={style_repair}, maximized={maximized}",
+                        appearance.0.mode
                     ));
                 }
             }
@@ -438,20 +427,13 @@ impl eframe::App for Shell {
         if !self.window_revealed {
             #[cfg(windows)]
             let native_ready = {
-                let (maximized, fullscreen) = ctx.input(|i| {
-                    let viewport = i.viewport();
-                    (viewport.maximized.unwrap_or(false), viewport.fullscreen.unwrap_or(false))
-                });
-                let appearance = (
-                    app.s.material,
-                    app.s.transparency_percent.min(50),
-                    app.s.corner_style,
-                    app.is_dark(&ctx),
-                );
+                let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                let dark = app.is_dark(&ctx);
+                let appearance = (app.s.window_effect(dark), app.s.corner_style, dark);
                 self.window_handle_set
                     && app.first_frame_done
                     && self.last_appearance == Some(appearance)
-                    && self.last_window_state == Some((maximized, fullscreen))
+                    && self.last_window_state == Some(maximized)
                     && !self.native_appearance_pending
                     && platform::custom_titlebar_ready()
             };
@@ -626,10 +608,10 @@ impl eframe::App for Shell {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        // A transparent viewport is required for DWM Glass/Acrylic to show
-        // through the complete MyExplorer client area.  The UI panels paint
-        // their own palette-tinted translucent surfaces above this clear.
-        if self.app.s.material != settings::MaterialMode::Solid {
+        // Flutter-Acrylic is a single HWND background effect. Clear the
+        // window only when its active theme profile is enabled; root UI
+        // surfaces are then transparent while controls retain normal colors.
+        if self.app.pal.window_surface == egui::Color32::TRANSPARENT {
             [0.0, 0.0, 0.0, 0.0]
         } else {
             self.app.pal.bg.to_normalized_gamma_f32()
@@ -786,10 +768,19 @@ fn main() -> eframe::Result {
     }
     let settings_started = std::time::Instant::now();
     let s = settings::Settings::load();
-    startup::log(format!("settings load completed in {:?}; corner_style={:?}; material={:?}", settings_started.elapsed(), s.corner_style, s.material));
+    let initial_dark = match s.theme {
+        settings::ThemePref::Dark => true,
+        settings::ThemePref::Light => false,
+        settings::ThemePref::Default => platform::system_dark_theme().unwrap_or(false),
+    };
+    let initial_effect = s.window_effect(initial_dark);
+    startup::log(format!(
+        "settings load completed in {:?}; corner_style={:?}; dark_effect={:?}; light_effect={:?}",
+        settings_started.elapsed(), s.corner_style, s.dark_window_effect.mode, s.light_window_effect.mode
+    ));
     let size = s.window_size.unwrap_or([1280.0, 780.0]);
-    let transparent_window = s.material != settings::MaterialMode::Solid;
-    startup::log(format!("window creation config: transparent={transparent_window}; material={:?}", s.material));
+    let transparent_window = cfg!(windows) && initial_effect.mode != settings::WindowEffectMode::Disabled;
+    startup::log(format!("window creation config: transparent={transparent_window}; effect={:?}; dark={initial_dark}", initial_effect.mode));
     let viewport = egui::ViewportBuilder::default()
         .with_title("MyExplorer")
         .with_app_id("MyExplorer.Desktop")

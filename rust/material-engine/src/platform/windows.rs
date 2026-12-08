@@ -62,8 +62,8 @@ fn enforce_custom_titlebar(hwnd: HWND) {
             let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, updated);
         }
         // Force a non-client recalculation even when styles are already clear.
-        // winit/DWM can cache caption-button geometry across transparency and
-        // maximize/fullscreen transitions; FRAMECHANGED clears that cache.
+        // winit/DWM can cache caption-button geometry across effect and
+        // maximize/restore transitions; FRAMECHANGED clears that cache.
         let _ = SetWindowPos(
             hwnd,
             None,
@@ -795,177 +795,181 @@ pub fn custom_titlebar_ready() -> bool {
     unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) & forbidden == 0 }
 }
 
-#[repr(C)]
-struct AccentPolicy {
-    accent_state: i32,
-    accent_flags: u32,
-    gradient_color: u32,
-    animation_id: i32,
-}
-
-#[repr(C)]
-struct WindowCompositionAttributeData {
-    attribute: i32,
-    data: *mut core::ffi::c_void,
-    size: usize,
-}
-
-/// Applies native material composition to MyExplorer's own top-level HWND.
-/// Supported Windows 11 builds use the documented DWM Mica/Desktop Acrylic
-/// system backdrop as the primary effect. Windows 10 and Windows 11 21H2 use
-/// the per-window AccentPolicy blur/acrylic compatibility path. The obsolete
-/// DwmEnableBlurBehindWindow API is intentionally not used because Windows 8+
-/// does not produce its old blur effect. All composition is applied to
-/// MAIN_HWND only; no Explorer COM registration, DLL injection, or separate
-/// explorer.exe mutation occurs.
-pub fn apply_window_appearance(
-    material: crate::settings::MaterialMode,
-    _transparency_percent: u8,
-    corners: crate::settings::CornerStyle,
+/// Apply the Windows effects offered by flutter_acrylic to MyExplorer's HWND.
+/// This is a native Rust/Win32 adaptation of the plugin's Windows backend:
+/// Disabled=0, Solid=1, Transparent=2, Aero=3, Acrylic=4. Mica and Tabbed
+/// are intentionally not supported. Newer Windows 11 builds use the same
+/// Desktop Acrylic DWM path as flutter_acrylic; older builds use AccentPolicy.
+pub fn apply_window_effect(
+    effect: crate::settings::WindowEffectSettings,
     dark: bool,
+    corners: crate::settings::CornerStyle,
     maximized: bool,
-    fullscreen: bool,
 ) {
     use windows::Win32::Graphics::Dwm::{
         DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
-        DWMWINDOWATTRIBUTE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMWINDOWATTRIBUTE, DWMWA_USE_IMMERSIVE_DARK_MODE,
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
     };
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use windows::Win32::UI::Controls::MARGINS;
+
     let raw = MAIN_HWND.load(Ordering::Relaxed);
     if raw == 0 {
         return;
     }
     let hwnd = HWND(raw as *mut core::ffi::c_void);
     let build = windows_build_number();
-    let is_material = matches!(
-        material,
-        crate::settings::MaterialMode::Glass | crate::settings::MaterialMode::Acrylic
-    );
-    let plan = crate::material::native_backdrop_plan_for_window(material, build, fullscreen);
+    let mode = effect.mode;
+    let modern_acrylic = mode.uses_modern_dwm_acrylic(build);
+
     crate::startup::log(format!(
-        "MyExplorer material apply: HWND=0x{raw:X}, mode={material:?}, build={build}, maximized={maximized}, fullscreen={fullscreen}"
+        "flutter_acrylic effect apply: HWND=0x{raw:X}, mode={mode:?}, dark={dark}, build={build}, maximized={maximized}, modern_acrylic={modern_acrylic}"
     ));
 
+    // flutter_acrylic encodes GradientColor as AABBGGRR, not ARGB.
+    let solid = effect.solid_color;
+    let neutral_tint = if dark { [34u8, 34u8, 34u8, 204u8] } else { [221u8, 221u8, 221u8, 34u8] };
+    let color = match mode {
+        crate::settings::WindowEffectMode::Solid => solid,
+        crate::settings::WindowEffectMode::Aero | crate::settings::WindowEffectMode::Acrylic => neutral_tint,
+        crate::settings::WindowEffectMode::Disabled | crate::settings::WindowEffectMode::Transparent => [0, 0, 0, 0],
+    };
+    let gradient_color = ((color[3] as u32) << 24)
+        | ((color[2] as u32) << 16)
+        | ((color[1] as u32) << 8)
+        | color[0] as u32;
+
+    #[repr(C)]
+    struct AccentPolicy {
+        accent_state: i32,
+        accent_flags: u32,
+        gradient_color: u32,
+        animation_id: i32,
+    }
+    #[repr(C)]
+    struct WindowCompositionAttributeData {
+        attribute: i32,
+        data: *mut core::ffi::c_void,
+        size: usize,
+    }
+    type SetWindowCompositionAttributeFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> BOOL;
+
     unsafe {
-        let use_alpha = material != crate::settings::MaterialMode::Solid;
-        let supports_backdrop = build >= 22_621;
-        let mut modern_backdrop_accepted = false;
-
-        // Attempt the public DWM system material in every top-level state,
-        // including maximized and borderless fullscreen. The documented DWM
-        // backdrop types cover the entire window bounds; only fall back to the
-        // HWND AccentPolicy recipe when DWM is unavailable or rejects it.
-        if supports_backdrop {
-            let backdrop_type = plan.system_backdrop_type;
-            let result = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_SYSTEMBACKDROP_TYPE,
-                &backdrop_type as *const _ as *const core::ffi::c_void,
-                std::mem::size_of_val(&backdrop_type) as u32,
-            );
-            modern_backdrop_accepted = is_material
-                && backdrop_type != 1
-                && result.is_ok();
-            if modern_backdrop_accepted {
-                crate::startup::log(format!(
-                    "DWM system backdrop accepted: mode={material:?}, type={backdrop_type}, build={build}"
-                ));
-            } else if is_material {
-                crate::startup::log(format!(
-                    "DWM system backdrop not selected/accepted: mode={material:?}, fullscreen={fullscreen}, maximized={maximized}, build={build}; using HWND AccentPolicy fallback"
-                ));
-            }
-        }
-
-        // Full-client frame extension is required for legacy AccentPolicy
-        // materials, but should NOT be layered over modern DWM system
-        // backdrops. Extending the whole modern frame was causing Windows to
-        // revive non-client caption-button rendering and could mask Acrylic.
-        let use_legacy_material = is_material && !modern_backdrop_accepted;
-        let margins = if use_legacy_material {
-            MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 }
-        } else {
-            MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 }
-        };
-        if let Err(error) = DwmExtendFrameIntoClientArea(hwnd, &margins) {
-            crate::startup::log(format!("DWM client-frame extension failed: {error}"));
-        }
-
-        // DWMWA_REDIRECTIONBITMAP_ALPHA exists on Windows 11 24H2+. Enable it
-        // only for translucent modes; the GL surface submits premultiplied
-        // alpha, as required by the DWM contract.
-        if supports_redirection_bitmap_alpha() {
-            let alpha_enabled = BOOL(if use_alpha { 1 } else { 0 });
-            if let Err(error) = DwmSetWindowAttribute(
-                hwnd,
-                DWMWINDOWATTRIBUTE(39), // DWMWA_REDIRECTIONBITMAP_ALPHA
-                &alpha_enabled as *const _ as *const core::ffi::c_void,
-                std::mem::size_of_val(&alpha_enabled) as u32,
-            ) {
-                crate::startup::log(format!("DWM redirection bitmap alpha setting failed: {error}"));
-            }
-        }
-
-        let dark_value: i32 = if dark { 1 } else { 0 };
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark_value as *const _ as *const core::ffi::c_void,
-            std::mem::size_of_val(&dark_value) as u32,
-        );
-
-        let accent_state = if use_legacy_material { plan.accent_state } else { 0 };
-        let tint_alpha = if use_legacy_material && material == crate::settings::MaterialMode::Acrylic {
-            plan.accent_tint_alpha
-        } else {
-            0
-        };
-        let tint_rgb = if dark { 0x202020u32 } else { 0xF3F3F3u32 };
-        // AccentPolicy uses AABBGGRR; keep the donor's subtle neutral acrylic
-        // tint on supported legacy systems, never the user's accent color.
-        let gradient_color = ((tint_alpha as u32) << 24)
-            | ((tint_rgb & 0xFF) << 16)
-            | (tint_rgb & 0xFF00)
-            | ((tint_rgb >> 16) & 0xFF);
-        let mut policy = AccentPolicy {
-            accent_state,
-            accent_flags: if accent_state == 0 { 0 } else { 2 },
-            gradient_color,
+        // The Dart plugin first disables any stale AccentPolicy before asking
+        // DWM for Acrylic. Do the same so switching modes cannot stack effects.
+        let mut disabled = AccentPolicy {
+            accent_state: 0,
+            accent_flags: 2,
+            gradient_color: 0,
             animation_id: 0,
         };
         let mut data = WindowCompositionAttributeData {
             attribute: 19, // WCA_ACCENT_POLICY
-            data: &mut policy as *mut _ as *mut core::ffi::c_void,
+            data: &mut disabled as *mut _ as *mut core::ffi::c_void,
             size: std::mem::size_of::<AccentPolicy>(),
         };
 
-        // Explicitly clear stale legacy composition when switching to Solid,
-        // Color or a modern DWM material. For a modern DWM material this reset
-        // is deliberately skipped because AccentPolicy=DISABLED can cancel it.
-        if use_legacy_material || !modern_backdrop_accepted {
-            if let Ok(module) = windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR(
-                HSTRING::from("user32.dll").as_ptr(),
-            )) {
-                if let Some(raw_proc) = windows::Win32::System::LibraryLoader::GetProcAddress(
-                    module,
-                    s!("SetWindowCompositionAttribute"),
-                ) {
-                    type SetWindowCompositionAttributeFn =
-                        unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> i32;
-                    let call: SetWindowCompositionAttributeFn = std::mem::transmute(raw_proc);
-                    let accepted = call(hwnd, &mut data) != 0;
+        let user32_name = HSTRING::from("user32.dll");
+        let set_composition = GetModuleHandleW(PCWSTR(user32_name.as_ptr()))
+            .ok()
+            .and_then(|module| GetProcAddress(module, s!("SetWindowCompositionAttribute")));
+        let set_composition: Option<SetWindowCompositionAttributeFn> =
+            set_composition.map(|proc| std::mem::transmute(proc));
+
+        // flutter_acrylic uses DWM Desktop Acrylic on later Windows 11 builds
+        // and AccentPolicy state 4 on earlier Windows 10/11 builds.
+        if modern_acrylic {
+            if let Some(set_attr) = set_composition {
+                let cleared = set_attr(hwnd, &mut data).as_bool();
+                crate::startup::log(format!("flutter_acrylic AccentPolicy reset before DWM Acrylic: {cleared}"));
+            }
+            let margins = MARGINS {
+                cxLeftWidth: -1,
+                cxRightWidth: -1,
+                cyTopHeight: -1,
+                cyBottomHeight: -1,
+            };
+            if let Err(error) = DwmExtendFrameIntoClientArea(hwnd, &margins) {
+                crate::startup::log(format!("flutter_acrylic Acrylic frame extension failed: {error}"));
+            }
+            let dark_flag = BOOL(if dark { 1 } else { 0 });
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark_flag as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&dark_flag) as u32,
+            );
+            const DWMWA_CAPTION_COLOR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(35);
+            const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
+            let no_caption_color: u32 = 0xFFFF_FFFE;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CAPTION_COLOR,
+                &no_caption_color as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&no_caption_color) as u32,
+            );
+            let acrylic_backdrop: i32 = 3; // DWMSBT_TRANSIENTWINDOW / Desktop Acrylic
+            let result = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                &acrylic_backdrop as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&acrylic_backdrop) as u32,
+            );
+            crate::startup::log(format!(
+                "flutter_acrylic DWM Desktop Acrylic result: accepted={}, build={build}",
+                result.is_ok()
+            ));
+            if result.is_err() {
+                if let Some(set_attr) = set_composition {
+                    let mut acrylic_fallback = AccentPolicy {
+                        accent_state: 4,
+                        accent_flags: 2,
+                        gradient_color,
+                        animation_id: 0,
+                    };
+                    data.data = &mut acrylic_fallback as *mut _ as *mut core::ffi::c_void;
+                    let accepted = set_attr(hwnd, &mut data).as_bool();
                     crate::startup::log(format!(
-                        "HWND AccentPolicy result: mode={material:?}, state={accent_state}, accepted={accepted}, fullscreen={fullscreen}"
+                        "flutter_acrylic DWM rejected Desktop Acrylic; AccentPolicy fallback accepted={accepted}"
                     ));
-                } else {
-                    crate::startup::log("HWND AccentPolicy unavailable: SetWindowCompositionAttribute export not found");
                 }
+            }
+        } else {
+            // Clear any Acrylic system backdrop left by a previous selection,
+            // then restore non-negative frame margins before AccentPolicy.
+            const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
+            let no_backdrop: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                &no_backdrop as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&no_backdrop) as u32,
+            );
+            let margins = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 1 };
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+
+            // The plugin uses the five ACCENT_STATE numeric values directly.
+            // On pre-1803 Windows 10 Acrylic gracefully maps to Aero.
+            let accent_state = mode.accent_policy_state(build);
+            let mut policy = AccentPolicy {
+                accent_state,
+                accent_flags: 2,
+                gradient_color,
+                animation_id: 0,
+            };
+            data.data = &mut policy as *mut _ as *mut core::ffi::c_void;
+            if let Some(set_attr) = set_composition {
+                let accepted = set_attr(hwnd, &mut data).as_bool();
+                crate::startup::log(format!(
+                    "flutter_acrylic AccentPolicy result: mode={mode:?}, state={accent_state}, accepted={accepted}, build={build}"
+                ));
             } else {
-                crate::startup::log("HWND AccentPolicy unavailable: user32.dll handle not found");
+                crate::startup::log("flutter_acrylic fallback unavailable: SetWindowCompositionAttribute export not found");
             }
         }
 
+        // Keep Win11 corner preference independent from the selected effect.
         let pref = match corners {
             crate::settings::CornerStyle::Default => DWMWCP_DEFAULT,
             crate::settings::CornerStyle::Rounded => DWMWCP_ROUND,
@@ -979,21 +983,9 @@ pub fn apply_window_appearance(
         );
     }
 
-    // winit may change non-client styles while toggling swapchain transparency;
-    // fullscreen/maximize transitions can also invalidate DWM's frame cache.
-    // Reassert the custom client-drawn titlebar after every native material pass.
+    // Reassert MyExplorer's custom client-drawn titlebar after every effect
+    // pass; the Flutter plugin's HWND-level composition does not own caption UI.
     enforce_custom_titlebar(hwnd);
-}
-
-/// DWMWA_SYSTEMBACKDROP_TYPE was introduced in Windows 11 22H2 (build 22621).
-/// Value 2 is Mica; value 3 is Desktop Acrylic per Microsoft's DWM enum.
-pub fn supports_system_backdrop() -> bool {
-    windows_build_number() >= 22_621
-}
-
-/// DWMWA_REDIRECTIONBITMAP_ALPHA is available starting with Windows 11 build 26100.
-pub fn supports_redirection_bitmap_alpha() -> bool {
-    windows_build_number() >= 26_100
 }
 
 pub fn send_to_bluetooth(_paths: &[PathBuf]) -> Result<(), String> {

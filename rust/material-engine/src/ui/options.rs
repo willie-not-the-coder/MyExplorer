@@ -6,7 +6,7 @@
 use crate::app::{App, Cmd};
 use crate::i18n::{t, Lang};
 use crate::model::ViewMode;
-use crate::settings::{Accent, CornerStyle, MaterialMode, SurfaceAppearance, CopyEngine, OptCat, StartPage, ThemePref, ACCENTS};
+use crate::settings::{Accent, CornerStyle, CopyEngine, OptCat, StartPage, ThemePref, WindowEffectMode, WindowEffectSettings, ACCENTS};
 use crate::ui::icons::{self, Icon};
 use crate::ui::{theme, widgets};
 use crate::util;
@@ -605,30 +605,37 @@ fn copy(app: &mut App, ui: &mut Ui) {
     note(ui, t("During a transfer: pause / resume, skip the current file, cancel, and see the list of files. Failed files can be retried at the end."));
 }
 
-fn surface_appearance_controls(
+fn window_effect_profile(
     ui: &mut Ui,
     label: &str,
-    appearance: &mut SurfaceAppearance,
-    enabled: bool,
-    allow_tint: bool,
+    id: &'static str,
+    profile: &mut WindowEffectSettings,
 ) {
     group(ui, label);
-    ui.add_enabled_ui(enabled, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(t("Transparency"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(egui::Slider::new(&mut appearance.transparency_percent, 0..=50).suffix("%").show_value(true));
+    ui.horizontal(|ui| {
+        ui.label(t("Effect"));
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(t(profile.mode.label()))
+            .width(ui.available_width() - 4.0)
+            .show_ui(ui, |ui| {
+                for mode in WindowEffectMode::ALL {
+                    ui.selectable_value(&mut profile.mode, mode, t(mode.label()));
+                }
             });
-        });
-        ui.add_enabled_ui(allow_tint, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(t("Tint strength"));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(egui::Slider::new(&mut appearance.tint_percent, 0..=100).suffix("%").show_value(true));
-                });
-            });
-        });
     });
+    if profile.mode == WindowEffectMode::Solid {
+        ui.horizontal(|ui| {
+            ui.label(t("Solid color"));
+            let [r, g, b, a] = profile.solid_color;
+            let mut color = Color32::from_rgba_unmultiplied(r, g, b, a);
+            if ui.color_edit_button_srgba(&mut color).changed() {
+                profile.solid_color = crate::settings::unpremultiply_rgba([
+                    color.r(), color.g(), color.b(), color.a(),
+                ]);
+            }
+            ui.label(format!("#{:02X}{:02X}{:02X}{:02X}", color.r(), color.g(), color.b(), color.a()));
+        });
+    }
 }
 
 fn appearance(app: &mut App, ui: &mut Ui) {
@@ -717,38 +724,10 @@ fn appearance(app: &mut App, ui: &mut Ui) {
                 &[(CornerStyle::Default, t("Default")), (CornerStyle::Rounded, t("Rounded")), (CornerStyle::Square, t("Square"))],
             );
             note(ui, t("Default follows the installed Windows version: rounded corners on Windows 11 and square corners on Windows 10."));
-            let previous_material = app.s.material;
-            segmented(
-                ui, t("Transparency"), &mut app.s.material,
-                &[
-                    (MaterialMode::Solid, t("Solid")),
-                    (MaterialMode::Color, t("Color")),
-                    (MaterialMode::Glass, t("Glass")),
-                    (MaterialMode::Acrylic, t("Acrylic")),
-                ],
-            );
-            // Switching an existing Patch16 profile (whose default was 25%)
-            // to a blur material should reveal enough of the HWND backdrop.
-            if app.s.material != previous_material
-                && matches!(app.s.material, MaterialMode::Glass | MaterialMode::Acrylic)
-                && app.s.transparency_percent == 25
-            {
-                app.s.transparency_percent = 45;
-            }
-            ui.add_space(6.0);
-            ui.add_enabled_ui(app.s.material != MaterialMode::Solid, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(t("Manual transparency"));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add(egui::Slider::new(&mut app.s.transparency_percent, 0..=50).suffix("%").show_value(true));
-                    });
-                });
-            });
-            note(ui, t("Glass uses Mica with a Windows 10/11 21H2 blur fallback; Acrylic uses Desktop Acrylic with a low-tint legacy fallback (or its legacy acrylic fallback), and Color uses the accent tint. Surface transparency is limited to 50%. These effects apply only to the MyExplorer window."));
-            surface_appearance_controls(ui, t("Ribbon"), &mut app.s.ribbon_appearance, app.s.material != MaterialMode::Solid, app.s.material == MaterialMode::Color);
-            surface_appearance_controls(ui, t("Address bar"), &mut app.s.address_appearance, app.s.material != MaterialMode::Solid, app.s.material == MaterialMode::Color);
-            surface_appearance_controls(ui, t("Command bar"), &mut app.s.command_appearance, app.s.material != MaterialMode::Solid, app.s.material == MaterialMode::Color);
-            surface_appearance_controls(ui, t("Sidebar"), &mut app.s.sidebar_appearance, app.s.material != MaterialMode::Solid, app.s.material == MaterialMode::Color);
+            group(ui, t("Window effects"));
+            window_effect_profile(ui, t("Dark mode"), "myexplorer-dark-window-effect", &mut app.s.dark_window_effect);
+            window_effect_profile(ui, t("Light mode"), "myexplorer-light-window-effect", &mut app.s.light_window_effect);
+            note(ui, t("Window effects are based on Flutter Acrylic: Disabled, Solid, Transparent, Aero and Acrylic. Solid uses the selected color. Acrylic uses the native Windows acrylic effect where supported (Windows 10 version 1803 or later); older systems fall back to Aero. Effects apply only to the MyExplorer window. Mica and Tabbed are not included."));
         }
         _ => {
             use crate::settings::FontFamilyChoice;

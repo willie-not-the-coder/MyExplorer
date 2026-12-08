@@ -40,7 +40,6 @@ required_files = [
     "res/MyExplorer.ico",
     "res/MyExplorer.manifest",
     "rust/material-engine/src/main.rs",
-    "rust/material-engine/src/material.rs",
     "rust/material-engine/src/startup.rs",
     "rust/material-engine/src/app.rs",
     "rust/material-engine/src/settings.rs",
@@ -137,7 +136,7 @@ require("FontInsert::new" not in fonts and "InsertFontFamily" not in fonts,
         "Newer FontInsert API remains in the egui 0.36.2 font loader")
 require("FontDefinitions" in fonts and "defs.font_data.insert" in fonts and "ctx.set_fonts(defs)" in fonts,
         "Fallback fonts are not installed through egui 0.36 FontDefinitions")
-require("*mut WindowCompositionAttributeData) -> i32" in windows,
+require("*mut WindowCompositionAttributeData) -> BOOL" in windows,
         "SetWindowCompositionAttribute ABI is not declared with the Win32 BOOL-compatible return type")
 require("Error::from_thread()" not in windows and "Error::from_win32()" in windows,
         "Unsupported windows-core Error::from_thread call remains")
@@ -199,8 +198,8 @@ require("ThemePref::Default" in options and "ThemePref::Light" in options and "T
         "Default / Light / Dark explicit theme choices are missing")
 require("CornerStyle::Default" in options and "CornerStyle::Rounded" in options and "CornerStyle::Square" in options,
         "Default / Rounded / Square corner selectors are missing")
-require("MaterialMode::Solid" in options and "MaterialMode::Glass" in options and "MaterialMode::Acrylic" in options,
-        "Solid / Glass / Acrylic transparency choices are missing")
+require("WindowEffectMode::ALL" in options and all(mode in options for mode in ("Disabled", "Solid", "Transparent", "Aero", "Acrylic")),
+        "Disabled / Solid / Transparent / Aero / Acrylic window effect choices are missing")
 require("text_rendering(app, ui)" in options and "MyExplorer — Documents and Downloads" in options,
         "Fonts page does not expose rendering settings and a visible sample")
 require("FontFamilyChoice::ALL" in options and "font_family" in settings and "font_family" in app,
@@ -260,26 +259,26 @@ require("show_pane(app, ui, a, left, focused == left)" in splitview and "show_pa
 require("split_ratio" in splitview and "app.save_settings()" in splitview,
         "Split sash ratio is not persisted")
 
-# Built-in material effects are hosted by the current MyExplorer HWND only.
-require("crate::settings::MaterialMode" in windows and
-        "accent_state," in windows and
-        "plan.accent_state" in windows and
-        "accent_state: 3" in read("rust/material-engine/src/material.rs") and
-        "accent_state: 4" in read("rust/material-engine/src/material.rs"),
-        "Glass/Acrylic composition modes are not connected to the Windows layer")
-require("SetWindowCompositionAttribute" in windows and "GetProcAddress" in windows,
-        "Composition API is not dynamically resolved")
-require("MAIN_HWND.load(Ordering::Relaxed)" in windows and
-        "MyExplorer material apply: HWND=0x" in windows and
-        "MyExplorer's own top-level HWND" in windows,
-        "Built-in material code does not explicitly target MyExplorer's own top-level window")
-require(not (ROOT / "third_party/blur-engine-reference").exists(),
-        "Explorer-targeted COM DLL or registration scripts are still shipped in the source tree")
-require("not packaged or used" in readme,
-        "README does not document removal of the Explorer-targeted COM payload")
-require("ExplorerBlurMica.dll" not in installer and "register.cmd" not in installer,
-        "Installer attempts to install/register the Explorer COM DLL")
-
+# Flutter Acrylic modes are native, HWND-scoped, and replace the old surface-opacity engine.
+require(not (ROOT / "rust/material-engine/src/material.rs").exists() and
+        not (ROOT / "rust/material-engine/src/legacy_material_engine.rs").exists() and
+        "mod material;" not in main_rs,
+        "Previous Rust material-engine implementation or helper file is still present")
+require("pub enum WindowEffectMode" in settings and
+        all(mode in settings for mode in ("Disabled", "Solid", "Transparent", "Aero", "Acrylic")) and
+        "dark_window_effect" in options and "light_window_effect" in options and
+        "WindowEffectMode::Mica" not in options and "WindowEffectMode::Tabbed" not in options,
+        "Appearance does not expose the five requested modes with separate Dark/Light profiles")
+require("SetWindowCompositionAttribute" in windows and "GetProcAddress" in windows and
+        "attribute: 19" in windows and "MAIN_HWND.load(Ordering::Relaxed)" in windows and
+        "flutter_acrylic effect apply: HWND=0x" in windows,
+        "Flutter Acrylic AccentPolicy is not dynamically resolved and applied to MyExplorer's HWND")
+require(not (ROOT / "third_party/blur-engine-reference").exists() and
+        "ExplorerBlurMica.dll" not in installer and "register.cmd" not in installer,
+        "Explorer-targeted COM material payload is still packaged or installed")
+require("pub fn apply_window_effect_surfaces" in theme and
+        "Color32::TRANSPARENT" in theme and "window_effect_active" in theme,
+        "Native Flutter Acrylic mode does not clear the MyExplorer window surfaces to reveal the effect")
 # Default Explorer switch: exact registry value/type backup and restoration, not blanket key deletion.
 require("set_with_backup" in windows and "reg_get_typed" in windows and "reg_set_typed" in windows,
         "Default handler does not preserve prior registry values and value types")
@@ -313,11 +312,10 @@ require("App::new: begin" in app and "first frame completed" in main_rs and
         "Startup timing checkpoints do not cover app construction and first-frame UI phases")
 require("last_appearance" in main_rs and "self.last_appearance != Some(appearance)" in main_rs,
         "Native window composition settings are still reapplied on every UI frame")
-require("crate::settings::SurfaceAppearance" in app and
-        "self.s.ribbon_appearance" in app and "self.s.address_appearance" in app and
-        "self.s.command_appearance" in app and "self.s.sidebar_appearance" in app and
+require("s.dark_window_effect" in app and "s.light_window_effect" in app and
+        "let key = (dark, seed, effect, self.s.corner_style)" in app and
         "self.theme_key == Some(key)" in app,
-        "Theme cache omits per-surface material/opacity/tint settings, leaving egui widgets with stale surface colors")
+        "Theme cache omits the active Dark/Light Flutter Acrylic profile")
 require("window_handle_set" in main_rs and "window handle initialized" in main_rs,
         "Native HWND initialization is not retried/diagnosed")
 require("self.last_appearance != Some(appearance)" in main_rs and
@@ -326,11 +324,13 @@ require("self.last_appearance != Some(appearance)" in main_rs and
         "self.window_revealed" in main_rs and "self.themed_frames >= 2" in main_rs and
         "app.first_frame_done" in main_rs and
         "platform::custom_titlebar_ready()" in main_rs and
-        main_rs.index("platform::apply_window_appearance(") < main_rs.index("ui::root(app, ui)") and
+        main_rs.index("platform::apply_window_effect(") < main_rs.index("ui::root(app, ui)") and
         "app.first_frame_done && self.last_appearance" not in main_rs,
         "The default native frame can still flash before two complete themed MyExplorer frames")
-require("with_transparent(transparent_window)" in main_rs and "s.material != settings::MaterialMode::Solid" in main_rs,
-        "Solid mode still creates a layered transparent window by default")
+require("with_transparent(transparent_window)" in main_rs and
+        "initial_effect.mode != settings::WindowEffectMode::Disabled" in main_rs and
+        "platform::apply_window_effect(" in main_rs,
+        "Native window transparency is not initialized from the active Dark/Light effect profile")
 require("DbStartupData" in read("rust/material-engine/src/events.rs") and "AppEvent::DbStartupData" in app,
         "Asynchronous pin/recent/cache hydration is not connected to the UI event queue")
 app_ctor = app[app.index("pub fn new(ctx:") : app.index("pub fn tab(&self)")]
@@ -500,9 +500,9 @@ require("mod disk_analyzer;" in main_rs and "Cmd::AnalyzeFolder(root)" in toolba
         't("Analyze disk")' in toolbar and "pub fn analyze(" in read("rust/material-engine/src/disk_analyzer.rs"),
         "This PC disk analyzer action is not connected to the active Rust analyzer module")
 require("[0.0, 0.0, 0.0, 0.0]" in main_rs and
-        "self.app.s.material != settings::MaterialMode::Solid" in main_rs and
+        "initial_effect.mode != settings::WindowEffectMode::Disabled" in main_rs and
         ".with_transparent(transparent_window)" in main_rs,
-        "Glass/Acrylic window clear is opaque, preventing system blur from showing through the app")
+        "Window effect selection is not connected to the transparent native viewport")
 require("cxLeftWidth: -1" in windows and "cyBottomHeight: -1" in windows and
         "SetWindowCompositionAttribute" in windows,
         "DWM blur does not cover the full MyExplorer window client area")
@@ -546,14 +546,6 @@ require("dialog_width = (viewport.width() * (2.0 / 3.0))" in read("rust/material
         "dialog_height = (viewport.height() * (2.0 / 3.0))" in read("rust/material-engine/src/ui/dialogs.rs") and
         "ui.available_height()" in read("rust/material-engine/src/ui/options.rs"),
         "Disk Analyzer and Settings do not size responsively to approximately two thirds of the current window")
-require("MyExplorer material apply: HWND=0x" in windows and
-        "SetWindowCompositionAttribute" in windows and
-        "DWMWA_SYSTEMBACKDROP_TYPE" in windows and
-        "modern_backdrop_accepted = is_material" in windows and
-        "using HWND AccentPolicy fallback" in windows and
-        "crate::material::apply_palette(" in app and
-        "pub fn apply_palette" in read("rust/material-engine/src/material.rs"),
-        "MyExplorer-owned native Glass/Acrylic composition is not paired with the Rust surface-opacity engine")
 require("let text_focus = self.text_input_focused;" in app and
         "consume(sc(ctrl, Key::Z))" in app and "consume(sc(ctrl, Key::V))" in app and
         "app.text_input_focused = false" in content,
@@ -570,7 +562,6 @@ require("egui::DragAndDrop::payload::<app::DragPayload>(ctx)" in main_rs and
         "Native drag-out does not convert egui's Arc<DragPayload> into the owned app payload type")
 
 # Patch13: donor-style persistent mouse drag, clipboard focus routing and Rust material engine.
-material_rs = read("rust/material-engine/src/material.rs")
 require("pub struct DragCandidate" in app and "pub fn advance_file_drag" in app and
         "distance <= 4.0" in app and "cursor_distance_from_client(candidate.start" in app,
         "File drag source does not retain mouse-down state through a four-pixel threshold")
@@ -587,27 +578,6 @@ require("GetClipboardSequenceNumber" in windows and "clipboard_sequence_number" 
 require("app.text_input_focused = false" in content and "find_text_focused" in findbar and
         "let text_focus = self.text_input_focused;" in app,
         "File click does not release the current-frame text-field shortcut focus latch")
-require("pub const MAX_TRANSPARENCY_PERCENT: u8 = 50" in material_rs and
-        "percent.min(MAX_TRANSPARENCY_PERCENT)" in material_rs and
-        "0..=50" in options,
-        "Manual surface transparency is not capped at 50 percent")
-require("MaterialMode::Solid" in options and "MaterialMode::Color" in options and
-        "MaterialMode::Glass" in options and "MaterialMode::Acrylic" in options,
-        "Solid, Color, Glass and Acrylic material modes are not all exposed")
-require("bg` intentionally remains opaque" in material_rs and
-        "palette.window_surface = panel_surface" in material_rs and
-        "palette.card = transform(palette.card)" in material_rs and
-        "palette.ribbon_surface = panel_surface" in material_rs and
-        "palette.address_surface = panel_surface" in material_rs and
-        "palette.command_surface = panel_surface" in material_rs and
-        "palette.sidebar_surface = panel_surface" in material_rs and
-        "p.sidebar_surface" in read("rust/material-engine/src/ui/navpane.rs") and
-        "p.address_surface" in read("rust/material-engine/src/ui/toolbar.rs") and
-        "p.command_surface" in read("rust/material-engine/src/ui/toolbar.rs"),
-        "Rust material pipeline does not reach the navigation, address, ribbon and command surfaces")
-require("Color32::from_rgba_unmultiplied" in material_rs and
-        "with_transparent(transparent_window)" in main_rs and "[0.0, 0.0, 0.0, 0.0]" in main_rs,
-        "Window compositor clear and alpha-capable Rust palette are not connected")
 require("pub const HEIGHT: f32 = 37.8" in read("rust/material-engine/src/ui/titlebar.rs") and
         "pub const ADDRESS_HEIGHT: f32 = 39.6" in toolbar and
         "pub const COMMAND_HEIGHT: f32 = ADDRESS_HEIGHT" in toolbar and
@@ -656,10 +626,6 @@ require("pub const ADDRESS_HEIGHT: f32 = 39.6;" in toolbar and
         "pub const HEIGHT: f32 = 37.8;" in read("rust/material-engine/src/ui/titlebar.rs") and
         "let h = 32.4;" in toolbar,
         "Address/title/command rows are not reduced by ten percent")
-require("MaterialMode::Solid" in material_rs and "MaterialMode::Color" in material_rs and
-        "MaterialMode::Glass" in material_rs and "MaterialMode::Acrylic" in material_rs and
-        "MAX_TRANSPARENCY_PERCENT: u8 = 50" in material_rs,
-        "Rust material engine does not provide all four modes with a 50 percent transparency cap")
 
 # Patch14: deterministic file clipboard paste, native clipboard ownership, and Patch13 ribbon restoration.
 require("actual.matches_exact(expected)" in app and "actual.command |= actual.ctrl" in app,
@@ -688,47 +654,14 @@ require("let consume_paste_event = has_file_keydown || native_chord_pressed" in 
         "keydown_and_paste_event_are_coalesced_into_one_request" in main_rs and
         "repeated_keydown_and_paste_event_are_consumed_without_second_transfer" in main_rs,
         "File Ctrl+V keydown plus synthesized Paste events are not both consumed/coalesced")
-require("let backdrop_type = plan.system_backdrop_type" in windows and
-        "modern_backdrop_accepted = is_material" in windows and
-        "if use_legacy_material || !modern_backdrop_accepted" in windows and
-        "DwmEnableBlurBehindWindow(hwnd, &blur)" not in windows and
-        "HWND AccentPolicy result" in windows and
-        "MAIN_HWND.load(Ordering::Relaxed)" in windows,
-        "Modern DWM material is not primary or Win10/11 AccentPolicy fallback is not HWND-scoped")
-require("modern_backdrop_accepted" in windows and
-        "let margins = if use_legacy_material" in windows and
-        "DWMWA_SYSTEMBACKDROP_TYPE" in windows and
-        "v.panel_fill = p.window_surface" in read("rust/material-engine/src/ui/theme.rs") and
-        "w.noninteractive.bg_fill = p.window_surface" in read("rust/material-engine/src/ui/theme.rs"),
-        "Modern DWM backdrops are being covered by a full-frame legacy glass extension or opaque UI panels")
 require("fn enforce_custom_titlebar(hwnd: HWND)" in windows and
         "let current = GetWindowLongPtrW(hwnd, GWL_STYLE);" in windows and
         "SetWindowLongPtrW(hwnd, GWL_STYLE, updated)" in windows and
         "WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0" in windows and
         "let Ok(current) = GetWindowLongPtrW" not in windows,
         "Native caption and min/max button styles are not removed to prevent duplicate system caption controls")
-require("Slider::new(&mut appearance.transparency_percent, 0..=50)" in options and
-        "Slider::new(&mut appearance.tint_percent, 0..=100)" in options,
-        "Per-surface transparency/tint controls or the 50 percent ceiling are missing")
 require("p.ribbon_surface" in read("rust/material-engine/src/ui/titlebar.rs") and "painter.rect_filled(r, radius, p.bg)" in read("rust/material-engine/src/ui/titlebar.rs"),
         "Ribbon inactive transparency or Patch10 active-tab contrast is missing")
-require("DWMWA_SYSTEMBACKDROP_TYPE" in windows and "MAINWINDOW/Mica=2" in material_rs and
-        "TRANSIENTWINDOW/Desktop Acrylic=3" in material_rs and
-        "SetWindowCompositionAttribute" in windows and
-        "crate::material::apply_palette(" in app and
-        "self.s.ribbon_appearance" in app,
-        "Rust material engine is missing the DWM Mica/Acrylic mapping or translucent palette pipeline")
-require("pub fn clamp_transparency" in material_rs and
-        "MAX_TRANSPARENCY_PERCENT: u8 = 50" in material_rs and
-        "palette.ribbon_surface = panel_surface" in material_rs and
-        "palette.address_surface = panel_surface" in material_rs and
-        "palette.command_surface = panel_surface" in material_rs and
-        "palette.sidebar_surface = panel_surface" in material_rs and
-        "palette.window_surface = panel_surface" in material_rs and
-        "palette.card = transform(palette.card)" in material_rs and
-        "p.window_surface" in read("rust/material-engine/src/ui/theme.rs") and
-        "p.window_surface" in read("rust/material-engine/src/ui/statusbar.rs"),
-        "Material engine does not enforce 50 percent transparency and apply alpha to shared UI surfaces")
 # Patch17: native file-paste recovery and built-in-only material rendering.
 require("GetAsyncKeyState(0x11)" in windows and
         "GetAsyncKeyState(0x56)" in windows and
@@ -742,26 +675,6 @@ require("capture_file_paste_events(" in main_rs and
         "native_chord_fallback_preserves_shift_and_alt_shortcuts" in main_rs and
         "No accessible files are available on the clipboard" in app,
         "Ctrl+V fallback lacks event-coalescing coverage or a visible failure reason")
-require("accent_state: 3" in material_rs and
-        "accent_state: 4" in material_rs and
-        "accent_tint_alpha: 38" in material_rs and
-        "MaterialMode::Glass if system_backdrop_supported" in material_rs and
-        "MaterialMode::Acrylic if system_backdrop_supported" in material_rs and
-        "glass_and_acrylic_surfaces_do_not_receive_accent_washes" in material_rs and
-        "Color32::from_rgba_unmultiplied(70, 90, 110, 153)" in material_rs and
-        "window_surface_reveals_the_native_material_on_all_non_solid_modes" in material_rs,
-        "Glass/Acrylic modes are not neutral native material presets with translucent Rust surfaces")
-require('surface_appearance_controls(ui, t("Address bar")' in options and
-        "app.s.material == MaterialMode::Color" in options and
-        "Glass uses Mica with a Windows 10/11 21H2 blur fallback; Acrylic uses Desktop Acrylic" in options and
-        "window_surface: n(94.0)" in theme and
-        "v.panel_fill = p.window_surface" in theme,
-        "Appearance controls still tint Glass/Acrylic or fail to expose alpha on main window surfaces")
-require("migrate_legacy_material_opacity" in read("rust/material-engine/src/settings.rs") and
-        "legacy_patch16_default_is_upgraded_for_glass_and_acrylic" in read("rust/material-engine/src/settings.rs") and
-        "deliberate_opacity_and_non_blur_modes_are_preserved" in read("rust/material-engine/src/settings.rs") and
-        "app.s.transparency_percent = 45" in options,
-        "Existing Patch16 Glass/Acrylic profiles do not receive the stronger default material opacity")
 require(not (ROOT / "third_party/blur-engine-reference/ExplorerBlurMica.dll").exists() and
         not (ROOT / "third_party/blur-engine-reference/register.cmd").exists() and
         not (ROOT / "third_party/blur-engine-reference/uninstall.cmd").exists(),
@@ -771,12 +684,11 @@ require(not (ROOT / "third_party/blur-engine-reference/ExplorerBlurMica.dll").ex
 require("self.last_appearance != Some(appearance)" in main_rs and
         "self.last_window_state != Some(window_state)" in main_rs and
         "native_appearance_pending" in main_rs and
-        "viewport transparency transition queued" in main_rs and
-        "maximized, fullscreen" in main_rs and
+        "window-effect swapchain transition queued" in main_rs and
         "self.window_handle_set && app.first_frame_done" not in main_rs,
-        "Native DWM material/custom caption is not reapplied after swapchain, maximized or fullscreen transitions")
+        "Native Flutter Acrylic/custom caption is not reapplied after swapchain or maximize transitions")
 require("system_dark_theme()" in app and "AppsUseLightTheme" in windows and
-        "ctx.set_theme(if dark" in app and app.count("theme::apply(ctx, &self.pal, self.s.corner_style)") == 1,
+        "ctx.set_theme(if dark" in app and app.count("theme::apply(ctx, &self.pal, self.s.corner_style, window_effect_active)") == 1,
         "Initial theme can use an unknown system-theme fallback or apply the stock palette more than once")
 require("let status = RegGetValueW(" in windows and
         "if status.is_ok()" in windows and "Some(value == 0)" in windows and
@@ -788,18 +700,10 @@ require("startup-log-writer" in read("rust/material-engine/src/startup.rs") and
         "startup-maintenance" in app and
         "background startup maintenance completed" in app,
         "Synchronous startup logging or non-essential registry/update maintenance still blocks first paint")
-require("DwmEnableBlurBehindWindow(hwnd, &blur)" not in windows and
-        "accent_state: 3" in material_rs and "accent_state: 4" in material_rs and
-        "using HWND AccentPolicy fallback" in windows and
-        "accent_tint_alpha: 38" in material_rs and
-        "native_backdrop_plan_for_window" in material_rs and
-        "build < 17_134" in material_rs,
-        "Windows 10/11 compatibility still relies on obsolete DWM blur or lacks state/build-specific fallback")
-require("GetForegroundWindow" in windows and "MAIN_HWND" in windows and
-        "DWMWA_SYSTEMBACKDROP_TYPE" in windows and
+require("MAIN_HWND" in windows and "DWMWINDOWATTRIBUTE(38)" in windows and
         "with_transparent(transparent_window)" in main_rs and
-        "v.panel_fill = p.window_surface" in read("rust/material-engine/src/ui/theme.rs"),
-        "Full-window material backdrop is not kept scoped to the transparent MyExplorer viewport")
+        "v.panel_fill = if window_effect_active { Color32::TRANSPARENT }" in theme,
+        "Flutter Acrylic effect is not scoped to MyExplorer or the window surface remains opaque")
 require(".with_visible(false)" in main_rs and
         "ViewportCommand::Visible(true)" in main_rs and
         "initial window revealed after {} complete themed frames" in main_rs and
@@ -807,39 +711,74 @@ require(".with_visible(false)" in main_rs and
         "cc.egui_ctx.request_repaint()" in main_rs,
         "Startup viewport is not held hidden through two complete themed frames")
 
-# Patch20: state-aware fullscreen/material lifecycle and no duplicate native captions.
-require("last_window_state: Option<(bool, bool)>" in main_rs and
-        "viewport.fullscreen.unwrap_or(false)" in main_rs and
-        "platform::apply_window_appearance(" in main_rs and
-        "appearance.3, maximized, fullscreen" in main_rs and
+# Patch20/21: taskbar-safe F11 maximize and Flutter Acrylic replacement.
+require("last_window_state: Option<bool>" in main_rs and
+        "platform::apply_window_effect(" in main_rs and
         "custom_titlebar_ready()" in main_rs and
-        "style_repair" in main_rs and
-        "self.last_window_state == Some((maximized, fullscreen))" in main_rs,
-        "Native material/titlebar appearance is not tracked, repaired and reapplied across windowed/maximized/fullscreen states")
+        "self.last_window_state != Some(window_state)" in main_rs and
+        "self.last_window_state == Some(maximized)" in main_rs,
+        "Window effects and custom titlebar are not reapplied across maximize/restore transitions")
+require("consume(sc(none, Key::F11))" in app and
+        "ViewportCommand::Maximized(!maximized)" in app and
+        "ViewportCommand::Fullscreen" not in app,
+        "F11 still uses monitor fullscreen and can cover the Windows taskbar")
 require("SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE" in windows and
         "pub fn custom_titlebar_ready()" in windows and
         "WS_CAPTION" in windows and "WS_SYSMENU" in windows and
         "WS_MINIMIZEBOX" in windows and "WS_MAXIMIZEBOX" in windows and
         "ViewportCommand::Decorations(false)" in main_rs and
         "consume(sc(alt, Key::F4))" in app,
-        "The borderless titlebar does not clear native caption/minmax button styles and verify the custom controls")
-require("consume(sc(none, Key::F11))" in app and "ViewportCommand::Fullscreen(!fullscreen)" in app,
-        "F11 does not toggle fullscreen through the shared native appearance lifecycle")
-require("let margins = if use_legacy_material" in windows and
-        "MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 }" in windows and
-        "modern_backdrop_accepted = is_material" in windows and
-        "&& !fullscreen" not in windows and
-        "Fullscreen" in read("rust/material-engine/src/ui/titlebar.rs") and
-        "let expanded = maximized || fullscreen" in read("rust/material-engine/src/ui/titlebar.rs"),
-        "Modern DWM materials are disabled in fullscreen or custom ribbon hit testing ignores fullscreen state")
-require("native_backdrop_plan_for_window" in material_rs and
-        "fullscreen_keeps_documented_dwm_materials_on_windows_11" in material_rs and
-        "windowed_and_fullscreen_windows_11_use_the_same_backdrop_materials" in material_rs and
-        "windowed_windows_11_keeps_the_public_dwm_materials" in material_rs and
-        "pre_acrylic_windows_10_uses_blur_fallback" in material_rs and
-        "_fullscreen: bool" in material_rs,
-        "Glass/Acrylic fullscreen rendering is downgraded instead of retaining the documented DWM material")
-
+        "Borderless custom titlebar does not clear native controls or preserve Alt+F4")
+require("pub const ALL: [Self; 5]" in settings and
+        "pub dark_window_effect: WindowEffectSettings" in settings and
+        "pub light_window_effect: WindowEffectSettings" in settings and
+        'window_effect_profile(ui, t("Dark mode")' in options and
+        'window_effect_profile(ui, t("Light mode")' in options,
+        "Separate Dark/Light effect profiles or the requested five options are missing")
+require("unpremultiply_rgba" in settings and
+        "solid_color_is_unpremultiplied_before_persistence" in settings and
+        "unpremultiply_rgba([" in options,
+        "Solid custom color is not persisted with the correct unpremultiplied sRGBA channels")
+require("fn accent_policy_state" in settings and
+        "Acrylic if windows_build >= 17_134" in settings and
+        "uses_modern_dwm_acrylic" in settings and
+        "WindowEffectMode::ALL" in options,
+        "Flutter Acrylic Windows-build fallbacks or five effect choices are incomplete")
+require("pub fn window_effect(&self, dark: bool)" in settings and
+        "settings_choose_profile_for_active_theme" in settings and
+        "existing_new_dark_and_light_profiles_are_never_overwritten" in settings,
+        "Dark and Light profiles are not independently selected and persisted")
+require("AccentPolicy" in windows and "attribute: 19" in windows and
+        "accent_state: 0" in windows and "accent_state: 4" in windows and
+        "uses_modern_dwm_acrylic(build)" in windows and
+        "DWMWINDOWATTRIBUTE(38)" in windows,
+        "Flutter Acrylic AccentPolicy states or Windows 11 Desktop Acrylic path are incomplete")
+require("pub enum MaterialMode" not in settings and "pub struct SurfaceAppearance" not in settings and
+        "pub transparency_percent" not in settings and
+        "Slider::new(&mut appearance.transparency_percent" not in options and
+        not (ROOT / "rust/material-engine/src/material.rs").exists() and
+        not (ROOT / "rust/material-engine/src/legacy_material_engine.rs").exists(),
+        "The previous Material/Glass/Acrylic opacity engine or per-surface controls are still present")
+require("fn migrate_legacy_material_settings" in settings and
+        "old_glass_and_acrylic_profiles_map_to_flutter_effects" in settings and
+        "existing_new_dark_and_light_profiles_are_never_overwritten" in settings,
+        "Existing Patch20 settings are not safely migrated into Dark/Light effect profiles")
+require("DWMWINDOWATTRIBUTE(35)" in windows and
+        "DWMWINDOWATTRIBUTE(38)" in windows and
+        "DwmExtendFrameIntoClientArea" in windows and
+        "cxLeftWidth: -1" in windows,
+        "Windows 11 Desktop Acrylic backdrop does not configure caption color/frame extension")
+require("theme::apply_window_effect_surfaces(&mut self.pal, window_effect_active)" in app and
+        "w.noninteractive.bg_fill = if window_effect_active { Color32::TRANSPARENT }" in theme and
+        "window_effect_active" in theme,
+        "Root client and window surfaces do not reveal the native effect")
+require("Flutter Acrylic" in options and "Mica and Tabbed are not included" in options and
+        "Solid uses the selected color" in options,
+        "Appearance help text does not describe the Flutter Acrylic options or excluded modes")
+require(not any(name in cargo_text for name in ("flutter", "dart", "mica")) and
+        not (ROOT / "flutter_acrylic").exists() and
+        not (ROOT / "pubspec.yaml").exists(),
+        "Flutter/Dart plugin runtime files were copied into the native Rust application")
 titlebar_rs = read("rust/material-engine/src/ui/titlebar.rs")
 require("painter.rect_filled(r, radius, p.bg)" in titlebar_rs and
         "color.unwrap_or(p.on_surface_variant)" in titlebar_rs and

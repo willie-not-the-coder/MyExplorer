@@ -9,7 +9,7 @@ use crate::model::{
     DriveInfo, EntryExtra, FileEntry, Location, SortColumn, SortSpec, ViewMode,
 };
 use crate::search::{self, Matcher};
-use crate::settings::{MaterialMode, Settings, ThemePref};
+use crate::settings::{Settings, ThemePref, WindowEffectSettings};
 use crate::tab::{Rename, Tab};
 use crate::ui::theme::{self, Palette};
 use crate::util;
@@ -224,11 +224,7 @@ pub struct App {
     pub focus_search: bool,
     pub clipboard_has_files: bool,
     last_clip_poll: Instant,
-    theme_key: Option<(
-        bool, [u8; 3], MaterialMode, u8, crate::settings::CornerStyle,
-        crate::settings::SurfaceAppearance, crate::settings::SurfaceAppearance,
-        crate::settings::SurfaceAppearance, crate::settings::SurfaceAppearance,
-    )>,
+    theme_key: Option<(bool, [u8; 3], WindowEffectSettings, crate::settings::CornerStyle)>,
     pub thumb_count: i64,
     pub started: Instant,
     pub first_frame_done: bool,
@@ -501,9 +497,9 @@ impl App {
         crate::fs::ops::set_options(s.copy_options());
         crate::search::set_options(s.search_use_index, s.search_system_dirs);
         if s.theme != old.theme || s.accent != old.accent || s.ui_scale != old.ui_scale
-            || s.material != old.material || s.transparency_percent != old.transparency_percent || s.corner_style != old.corner_style
-            || s.ribbon_appearance != old.ribbon_appearance || s.address_appearance != old.address_appearance
-            || s.command_appearance != old.command_appearance || s.sidebar_appearance != old.sidebar_appearance {
+            || s.dark_window_effect != old.dark_window_effect
+            || s.light_window_effect != old.light_window_effect
+            || s.corner_style != old.corner_style {
             self.force_theme_refresh();
         }
         if s.text_rendering != old.text_rendering || s.font_family != old.font_family {
@@ -560,35 +556,21 @@ impl App {
         }
         let dark = self.is_dark(ctx);
         let seed = theme::seed_color(self.s.accent);
-        let key = (
-            dark, seed, self.s.material, self.s.transparency_percent.min(50), self.s.corner_style,
-            self.s.ribbon_appearance, self.s.address_appearance,
-            self.s.command_appearance, self.s.sidebar_appearance,
-        );
+        let effect = self.s.window_effect(dark);
+        let key = (dark, seed, effect, self.s.corner_style);
         if self.theme_key == Some(key) {
             return;
         }
-        self.s.transparency_percent = crate::material::clamp_transparency(self.s.transparency_percent);
-        self.s.ribbon_appearance.clamp();
-        self.s.address_appearance.clamp();
-        self.s.command_appearance.clamp();
-        self.s.sidebar_appearance.clamp();
-        self.theme_key = Some((
-            dark, seed, self.s.material, self.s.transparency_percent, self.s.corner_style,
-            self.s.ribbon_appearance, self.s.address_appearance,
-            self.s.command_appearance, self.s.sidebar_appearance,
-        ));
+        self.theme_key = Some(key);
         self.pal = theme::palette(seed, dark);
-        crate::material::apply_palette(
-            &mut self.pal, self.s.material, self.s.transparency_percent,
-            self.s.ribbon_appearance, self.s.address_appearance,
-            self.s.command_appearance, self.s.sidebar_appearance,
-        );
+        let window_effect_active = cfg!(windows)
+            && effect.mode != crate::settings::WindowEffectMode::Disabled;
+        theme::apply_window_effect_surfaces(&mut self.pal, window_effect_active);
         // Set egui's theme first, then install the final app palette once.
-        // Applying a provisional palette before set_theme can briefly expose
-        // egui's stock visuals during native viewport initialization.
+        // Window effects are a single native HWND backdrop; the root surfaces
+        // are cleared only to let that effect show through the app client area.
         ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
-        theme::apply(ctx, &self.pal, self.s.corner_style);
+        theme::apply(ctx, &self.pal, self.s.corner_style, window_effect_active);
         crate::ui::textrender::apply_style(ctx);
     }
 
@@ -2266,12 +2248,12 @@ impl App {
         if modal {
             return;
         }
-        // F11 is the explicit borderless-fullscreen toggle. Keep the same
-        // custom titlebar and material lifecycle used by maximize/windowed
-        // transitions; main.rs observes the viewport state and reapplies DWM.
+        // F11 toggles a borderless work-area maximize rather than native
+        // monitor fullscreen. This preserves the Windows taskbar and reuses
+        // the same window/effect lifecycle as the custom maximize button.
         if consume(sc(none, Key::F11)) {
-            let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
             ctx.request_repaint();
             return;
         }

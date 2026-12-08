@@ -351,13 +351,11 @@ pub fn forward_to_explorer(_args: &[std::ffi::OsString]) -> bool {
 }
 
 
-pub fn apply_window_appearance(
-    _material: crate::settings::MaterialMode,
-    _transparency_percent: u8,
-    _corners: crate::settings::CornerStyle,
+pub fn apply_window_effect(
+    _effect: crate::settings::WindowEffectSettings,
     _dark: bool,
+    _corners: crate::settings::CornerStyle,
     _maximized: bool,
-    _fullscreen: bool,
 ) {}
 
 pub fn custom_titlebar_ready() -> bool { true }

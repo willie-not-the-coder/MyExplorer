@@ -45,27 +45,20 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     // Background: drag to move, double click to maximize.
     let bg = ui.interact(rect, ui.id().with("title-drag"), Sense::click_and_drag());
-    let (maximized, fullscreen) = ctx.input(|i| (
-        i.viewport().maximized.unwrap_or(false),
-        i.viewport().fullscreen.unwrap_or(false),
-    ));
-    let expanded = maximized || fullscreen;
-    if bg.drag_started() && !fullscreen {
+    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    let expanded = maximized;
+    if bg.drag_started() && !maximized {
         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
     }
     if bg.double_clicked() {
-        if fullscreen {
-            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
-        } else {
-            ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-        }
+        ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
     }
 
     // Window controls (right) are always MyExplorer-painted, including
-    // maximized/fullscreen states; no native DWM caption buttons are required.
+    // maximized/work-area-fullscreen states; native DWM caption buttons are not used.
     let ctrl_w = 46.0;
     let controls = Rect::from_min_max(pos2(rect.max.x - ctrl_w * 3.0, rect.min.y), rect.max);
-    window_controls(ui, controls, maximized, fullscreen);
+    window_controls(ui, controls, maximized);
 
     // Tabs (left).
     let tabs_area = Rect::from_min_max(pos2(rect.min.x + 8.0, rect.min.y + 6.0), pos2(controls.min.x - 48.0, rect.max.y));
@@ -179,13 +172,13 @@ fn tab_ui(app: &mut App, ui: &mut Ui, i: usize, r: Rect, hit: Rect) {
     });
 }
 
-fn window_controls(ui: &mut Ui, rect: Rect, maximized: bool, fullscreen: bool) {
+fn window_controls(ui: &mut Ui, rect: Rect, maximized: bool) {
     let p = widgets::pal();
     let ctx = ui.ctx().clone();
     let w = rect.width() / 3.0;
     let items: [(Icon, &str, u8); 3] = [
         (icons::ICON_REMOVE, t("Minimize"), 0),
-        (if maximized || fullscreen { icons::ICON_FILTER_NONE } else { icons::ICON_CROP_SQUARE }, if fullscreen { t("Exit full screen") } else { t("Maximize") }, 1),
+        (if maximized { icons::ICON_FILTER_NONE } else { icons::ICON_CROP_SQUARE }, if maximized { t("Restore") } else { t("Maximize") }, 1),
         (icons::ICON_CLOSE, t("Close"), 2),
     ];
     for (k, (icon, tip, kind)) in items.into_iter().enumerate() {
@@ -205,13 +198,7 @@ fn window_controls(ui: &mut Ui, rect: Rect, maximized: bool, fullscreen: bool) {
         if resp.clicked() {
             match kind {
                 0 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
-                1 => {
-                    if fullscreen {
-                        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
-                    } else {
-                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-                    }
-                }
+                1 => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
                 _ => ctx.send_viewport_cmd(ViewportCommand::Close),
             }
         }
@@ -222,8 +209,7 @@ fn window_controls(ui: &mut Ui, rect: Rect, maximized: bool, fullscreen: bool) {
 /// resize started this frame (so the title bar does not start a drag).
 pub fn resize_handles(ctx: &egui::Context) -> bool {
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-    let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-    if maximized || fullscreen {
+    if maximized {
         return false;
     }
     let screen = ctx.content_rect();

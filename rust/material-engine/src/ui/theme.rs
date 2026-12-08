@@ -32,9 +32,9 @@ pub struct Palette {
     pub shadow: Color32,
     /// Opaque semantic background used for the selected ribbon tab.
     pub bg: Color32,
-    /// Main window/panel background; alpha-capable for Glass and Acrylic.
+    /// Main window/panel background surface.
     pub window_surface: Color32,
-    /// Independently composited window chrome surfaces.
+    /// Main chrome surfaces, made clear while a native window effect is active.
     pub ribbon_surface: Color32,
     pub address_surface: Color32,
     pub command_surface: Color32,
@@ -312,7 +312,27 @@ mod corner_radius_tests {
     }
 }
 
-pub fn apply(ctx: &egui::Context, p: &Palette, corner_style: crate::settings::CornerStyle) {
+/// Clear only the window-level surfaces while a native Flutter-Acrylic effect
+/// is active. This is not a per-surface opacity engine: the OS effect is applied
+/// once to MyExplorer's HWND, and the root egui surfaces simply let it show through.
+pub fn apply_window_effect_surfaces(p: &mut Palette, enabled: bool) {
+    if !enabled {
+        return;
+    }
+    p.window_surface = Color32::TRANSPARENT;
+    p.ribbon_surface = Color32::TRANSPARENT;
+    p.address_surface = Color32::TRANSPARENT;
+    p.command_surface = Color32::TRANSPARENT;
+    p.sidebar_surface = Color32::TRANSPARENT;
+    p.card = Color32::TRANSPARENT;
+}
+
+pub fn apply(
+    ctx: &egui::Context,
+    p: &Palette,
+    corner_style: crate::settings::CornerStyle,
+    window_effect_active: bool,
+) {
     let mut style = (*ctx.global_style()).clone();
     let mut v = if p.dark {
         egui::Visuals::dark()
@@ -321,10 +341,11 @@ pub fn apply(ctx: &egui::Context, p: &Palette, corner_style: crate::settings::Co
     };
     v.dark_mode = p.dark;
     v.override_text_color = None;
-    // Preserve p's alpha channel so Glass/Acrylic allow DWM backdrop blur
-    // through surfaces while Solid stays fully opaque.
-    v.panel_fill = p.window_surface;
-    v.window_fill = p.surface_container;
+    // Flutter-Acrylic acts on the HWND background. Keep the app's root panels
+    // clear only while one of the five native window effects is selected;
+    // normal Disabled mode retains the full Material 3 surfaces.
+    v.panel_fill = if window_effect_active { Color32::TRANSPARENT } else { p.window_surface };
+    v.window_fill = if window_effect_active { Color32::TRANSPARENT } else { p.surface_container };
     v.window_stroke = Stroke::new(1.0, p.outline_variant.gamma_multiply(0.6));
     v.window_corner_radius = CornerRadius::same(corner_radius(corner_style, 20));
     v.menu_corner_radius = CornerRadius::same(corner_radius(corner_style, 14));
@@ -356,8 +377,8 @@ pub fn apply(ctx: &egui::Context, p: &Palette, corner_style: crate::settings::Co
 
     let radius = CornerRadius::same(corner_radius(corner_style, 14));
     let w = &mut v.widgets;
-    w.noninteractive.bg_fill = p.window_surface;
-    w.noninteractive.weak_bg_fill = p.window_surface;
+    w.noninteractive.bg_fill = if window_effect_active { Color32::TRANSPARENT } else { p.window_surface };
+    w.noninteractive.weak_bg_fill = if window_effect_active { Color32::TRANSPARENT } else { p.window_surface };
     w.noninteractive.bg_stroke = Stroke::new(1.0, p.outline_variant);
     w.noninteractive.fg_stroke = Stroke::new(1.0, p.on_surface);
     w.noninteractive.corner_radius = radius;

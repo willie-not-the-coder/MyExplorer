@@ -59,38 +59,90 @@ pub enum CornerStyle {
     Square,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MaterialMode {
-    /// Fully opaque application surfaces; no backdrop.
+/// Window effects adapted from the uploaded `flutter_acrylic` Windows plugin.
+/// Mica and Tabbed are intentionally not exposed: the requested effect set is
+/// the five stable AccentPolicy choices supported by the donor implementation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WindowEffectMode {
+    #[default]
+    Disabled,
     Solid,
-    /// Accent-tinted translucent surfaces without background blur.
-    Color,
-    /// Full-window blur-behind composition.
-    Glass,
-    /// Windows Desktop Acrylic backdrop where supported, with a legacy fallback.
+    Transparent,
+    Aero,
     Acrylic,
 }
 
-/// Where new windows / tabs open (Explorer: "Open File Explorer to").
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SurfaceAppearance {
-    /// Transparency of the surface, limited to 0..=50 percent.
-    pub transparency_percent: u8,
-    /// Strength of the accent tint, limited to 0..=100 percent.
-    pub tint_percent: u8,
-}
+impl WindowEffectMode {
+    pub const ALL: [Self; 5] = [
+        Self::Disabled,
+        Self::Solid,
+        Self::Transparent,
+        Self::Aero,
+        Self::Acrylic,
+    ];
 
-impl Default for SurfaceAppearance {
-    fn default() -> Self {
-        Self { transparency_percent: 42, tint_percent: 18 }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Disabled => "Disabled",
+            Self::Solid => "Solid",
+            Self::Transparent => "Transparent",
+            Self::Aero => "Aero",
+            Self::Acrylic => "Acrylic",
+        }
+    }
+
+    /// The Flutter Acrylic Windows plugin applies Desktop Acrylic through DWM
+    /// on newer Windows 11 builds and falls back to AccentPolicy on earlier
+    /// Windows versions. Mica and Tabbed values are intentionally omitted.
+    pub fn uses_modern_dwm_acrylic(self, windows_build: u32) -> bool {
+        self == Self::Acrylic && windows_build >= 22_523
+    }
+
+    /// ACCENT_STATE values used by flutter_acrylic's Windows plugin. Acrylic
+    /// falls back to Aero on builds predating Windows 10 version 1803.
+    pub fn accent_policy_state(self, windows_build: u32) -> i32 {
+        match self {
+            Self::Disabled => 0,
+            Self::Solid => 1,
+            Self::Transparent => 2,
+            Self::Aero => 3,
+            Self::Acrylic if windows_build >= 17_134 => 4,
+            Self::Acrylic => 3,
+        }
     }
 }
 
-impl SurfaceAppearance {
-    pub fn clamp(&mut self) {
-        self.transparency_percent = self.transparency_percent.min(50);
-        self.tint_percent = self.tint_percent.min(100);
+
+/// Convert egui's premultiplied RGBA bytes back to unmultiplied sRGBA for
+/// persistence and Win32 AccentPolicy's AABBGGRR color field.
+pub fn unpremultiply_rgba(color: [u8; 4]) -> [u8; 4] {
+    let [r, g, b, a] = color;
+    if a == 0 {
+        return [0, 0, 0, 0];
+    }
+    let unpremultiply = |channel: u8| -> u8 {
+        (((channel as u32 * 255) + (a as u32 / 2)) / a as u32).min(255) as u8
+    };
+    [unpremultiply(r), unpremultiply(g), unpremultiply(b), a]
+}
+
+/// One appearance profile for either Dark mode or Light mode. The custom
+/// color is used by Solid; Aero/Acrylic use the neutral per-theme tint recipe
+/// from flutter_acrylic's example.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowEffectSettings {
+    pub mode: WindowEffectMode,
+    /// sRGBA bytes (red, green, blue, alpha) for the Solid effect.
+    pub solid_color: [u8; 4],
+}
+
+impl Default for WindowEffectSettings {
+    fn default() -> Self {
+        Self {
+            mode: WindowEffectMode::Disabled,
+            solid_color: [34, 34, 34, 255],
+        }
     }
 }
 
@@ -203,15 +255,9 @@ pub struct Settings {
     pub split_ratio: f32,
     /// Native and egui corner treatment.
     pub corner_style: CornerStyle,
-    /// Native backdrop mode; Solid is the conservative default.
-    pub material: MaterialMode,
-    /// Global content-card transparency, clamped to 0..=50 percent.
-    pub transparency_percent: u8,
-    /// Independent material controls for each major chrome surface.
-    pub ribbon_appearance: SurfaceAppearance,
-    pub address_appearance: SurfaceAppearance,
-    pub command_appearance: SurfaceAppearance,
-    pub sidebar_appearance: SurfaceAppearance,
+    /// Independent Flutter-Acrylic-compatible profiles for each OS theme.
+    pub dark_window_effect: WindowEffectSettings,
+    pub light_window_effect: WindowEffectSettings,
     pub restore_tabs: bool,
     pub favorites: Vec<Favorite>,
     pub fav_bar: bool,
@@ -306,12 +352,14 @@ impl Default for Settings {
             split_right_tab: None,
             split_ratio: 0.5,
             corner_style: CornerStyle::Rounded,
-            material: MaterialMode::Solid,
-            transparency_percent: 45,
-            ribbon_appearance: SurfaceAppearance::default(),
-            address_appearance: SurfaceAppearance::default(),
-            command_appearance: SurfaceAppearance::default(),
-            sidebar_appearance: SurfaceAppearance::default(),
+            dark_window_effect: WindowEffectSettings {
+                mode: WindowEffectMode::Disabled,
+                solid_color: [34, 34, 34, 255],
+            },
+            light_window_effect: WindowEffectSettings {
+                mode: WindowEffectMode::Disabled,
+                solid_color: [244, 246, 250, 255],
+            },
             restore_tabs: true,
             favorites: Vec::new(),
             fav_bar: true,
@@ -359,29 +407,59 @@ impl Default for Settings {
 
 const KEY: &str = "settings.v1";
 
-/// Patch16's default 25% window transparency made the native blur materials
-/// too faint. Upgrade that exact legacy default for Glass/Acrylic while
-/// preserving deliberately chosen values and all Solid/Color settings.
-fn migrate_legacy_material_opacity(settings: &mut Settings) -> bool {
-    if matches!(settings.material, MaterialMode::Glass | MaterialMode::Acrylic)
-        && settings.transparency_percent == 25
-    {
-        settings.transparency_percent = 45;
-        true
-    } else {
-        false
+/// Convert the previous single MaterialMode into the closest matching
+/// Flutter-Acrylic profile when loading an old settings row. Unknown legacy
+/// fields are otherwise ignored by Serde; the old per-surface transparency
+/// percentages are intentionally discarded.
+fn migrate_legacy_material_settings(
+    settings: &mut Settings,
+    old_json: Option<&serde_json::Value>,
+) -> bool {
+    let Some(json) = old_json.and_then(serde_json::Value::as_object) else {
+        return false;
+    };
+    if json.contains_key("dark_window_effect") || json.contains_key("light_window_effect") {
+        return false;
     }
+    let Some(old_mode) = json.get("material").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    let mode = match old_mode {
+        "Glass" => WindowEffectMode::Aero,
+        "Acrylic" => WindowEffectMode::Acrylic,
+        "Color" => WindowEffectMode::Solid,
+        "Solid" => WindowEffectMode::Disabled,
+        _ => return false,
+    };
+    let accent_color = match settings.accent {
+        Accent::Rgb(r, g, b) => [r, g, b, 255],
+        Accent::System => [11, 87, 208, 255],
+    };
+    settings.dark_window_effect.mode = mode;
+    settings.light_window_effect.mode = mode;
+    if mode == WindowEffectMode::Solid {
+        settings.dark_window_effect.solid_color = accent_color;
+        settings.light_window_effect.solid_color = accent_color;
+    }
+    true
 }
 
 impl Settings {
+    /// Select the saved Acrylic profile matching the active app color scheme.
+    pub fn window_effect(&self, dark: bool) -> WindowEffectSettings {
+        if dark { self.dark_window_effect } else { self.light_window_effect }
+    }
+
     pub fn load() -> Settings {
-        let mut settings = crate::db::get_setting(KEY)
-            .and_then(|s| serde_json::from_str(&s).ok())
+        let raw = crate::db::get_setting(KEY);
+        let legacy_json = raw.as_ref().and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+        let mut settings = raw
+            .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-        if migrate_legacy_material_opacity(&mut settings) {
+        if migrate_legacy_material_settings(&mut settings, legacy_json.as_ref()) {
             settings.save();
             crate::startup::log(
-                "appearance migration: raised legacy 25% default transparency to 45% for Glass/Acrylic",
+                "appearance migration: converted the previous material selection to the Flutter Acrylic effect profiles",
             );
         }
         settings
@@ -487,12 +565,8 @@ impl Settings {
                 self.text_rendering = d.text_rendering;
                 self.font_family = d.font_family;
                 self.corner_style = d.corner_style;
-                self.material = d.material;
-                self.transparency_percent = d.transparency_percent;
-                self.ribbon_appearance = d.ribbon_appearance;
-                self.address_appearance = d.address_appearance;
-                self.command_appearance = d.command_appearance;
-                self.sidebar_appearance = d.sidebar_appearance;
+                self.dark_window_effect = d.dark_window_effect;
+                self.light_window_effect = d.light_window_effect;
             }
             OptCat::Advanced => {
                 self.update_check = d.update_check;
@@ -516,32 +590,65 @@ impl Settings {
 }
 
 #[cfg(test)]
-mod material_migration_tests {
+mod window_effect_migration_tests {
     use super::*;
 
     #[test]
-    fn legacy_patch16_default_is_upgraded_for_glass_and_acrylic() {
-        for material in [MaterialMode::Glass, MaterialMode::Acrylic] {
+    fn solid_color_is_unpremultiplied_before_persistence() {
+        assert_eq!(unpremultiply_rgba([42, 54, 66, 153]), [70, 90, 110, 153]);
+        assert_eq!(unpremultiply_rgba([0, 0, 0, 0]), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn old_glass_and_acrylic_profiles_map_to_flutter_effects() {
+        for (old, expected) in [
+            ("Glass", WindowEffectMode::Aero),
+            ("Acrylic", WindowEffectMode::Acrylic),
+            ("Color", WindowEffectMode::Solid),
+            ("Solid", WindowEffectMode::Disabled),
+        ] {
+            let old_json = serde_json::json!({"material": old});
             let mut settings = Settings::default();
-            settings.material = material;
-            settings.transparency_percent = 25;
-            assert!(migrate_legacy_material_opacity(&mut settings));
-            assert_eq!(settings.transparency_percent, 45);
+            assert!(migrate_legacy_material_settings(&mut settings, Some(&old_json)));
+            assert_eq!(settings.dark_window_effect.mode, expected);
+            assert_eq!(settings.light_window_effect.mode, expected);
         }
     }
 
     #[test]
-    fn deliberate_opacity_and_non_blur_modes_are_preserved() {
-        let mut low = Settings::default();
-        low.material = MaterialMode::Glass;
-        low.transparency_percent = 20;
-        assert!(!migrate_legacy_material_opacity(&mut low));
-        assert_eq!(low.transparency_percent, 20);
+    fn existing_new_dark_and_light_profiles_are_never_overwritten() {
+        let old_json = serde_json::json!({
+            "material": "Acrylic",
+            "dark_window_effect": {"mode": "Acrylic", "solid_color": [34, 34, 34, 255]},
+            "light_window_effect": {"mode": "Disabled", "solid_color": [244, 246, 250, 255]}
+        });
+        let mut settings = Settings::default();
+        settings.dark_window_effect.mode = WindowEffectMode::Acrylic;
+        settings.light_window_effect.mode = WindowEffectMode::Disabled;
+        assert!(!migrate_legacy_material_settings(&mut settings, Some(&old_json)));
+        assert_eq!(settings.dark_window_effect.mode, WindowEffectMode::Acrylic);
+        assert_eq!(settings.light_window_effect.mode, WindowEffectMode::Disabled);
+    }
 
-        let mut color = Settings::default();
-        color.material = MaterialMode::Color;
-        color.transparency_percent = 25;
-        assert!(!migrate_legacy_material_opacity(&mut color));
-        assert_eq!(color.transparency_percent, 25);
+    #[test]
+    fn settings_choose_profile_for_active_theme() {
+        let mut settings = Settings::default();
+        settings.dark_window_effect.mode = WindowEffectMode::Acrylic;
+        settings.light_window_effect.mode = WindowEffectMode::Aero;
+        assert_eq!(settings.window_effect(true).mode, WindowEffectMode::Acrylic);
+        assert_eq!(settings.window_effect(false).mode, WindowEffectMode::Aero);
+    }
+
+    #[test]
+    fn flutter_acrylic_effect_modes_match_the_five_windows_accent_states() {
+        assert_eq!(WindowEffectMode::Disabled.accent_policy_state(26_100), 0);
+        assert_eq!(WindowEffectMode::Solid.accent_policy_state(26_100), 1);
+        assert_eq!(WindowEffectMode::Transparent.accent_policy_state(26_100), 2);
+        assert_eq!(WindowEffectMode::Aero.accent_policy_state(26_100), 3);
+        assert_eq!(WindowEffectMode::Acrylic.accent_policy_state(22_000), 4);
+        assert_eq!(WindowEffectMode::Acrylic.accent_policy_state(16_299), 3);
+        assert!(WindowEffectMode::Acrylic.uses_modern_dwm_acrylic(22_523));
+        assert!(!WindowEffectMode::Acrylic.uses_modern_dwm_acrylic(22_000));
+        assert!(!WindowEffectMode::Aero.uses_modern_dwm_acrylic(26_100));
     }
 }
