@@ -307,7 +307,7 @@ impl Default for Settings {
             split_ratio: 0.5,
             corner_style: CornerStyle::Rounded,
             material: MaterialMode::Solid,
-            transparency_percent: 25,
+            transparency_percent: 45,
             ribbon_appearance: SurfaceAppearance::default(),
             address_appearance: SurfaceAppearance::default(),
             command_appearance: SurfaceAppearance::default(),
@@ -359,11 +359,32 @@ impl Default for Settings {
 
 const KEY: &str = "settings.v1";
 
+/// Patch16's default 25% window transparency made the native blur materials
+/// too faint. Upgrade that exact legacy default for Glass/Acrylic while
+/// preserving deliberately chosen values and all Solid/Color settings.
+fn migrate_legacy_material_opacity(settings: &mut Settings) -> bool {
+    if matches!(settings.material, MaterialMode::Glass | MaterialMode::Acrylic)
+        && settings.transparency_percent == 25
+    {
+        settings.transparency_percent = 45;
+        true
+    } else {
+        false
+    }
+}
+
 impl Settings {
     pub fn load() -> Settings {
-        crate::db::get_setting(KEY)
+        let mut settings = crate::db::get_setting(KEY)
             .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if migrate_legacy_material_opacity(&mut settings) {
+            settings.save();
+            crate::startup::log(
+                "appearance migration: raised legacy 25% default transparency to 45% for Glass/Acrylic",
+            );
+        }
+        settings
     }
 
     pub fn save(&self) {
@@ -491,5 +512,36 @@ impl Settings {
             windows_engine: self.copy_engine == CopyEngine::Windows,
             persist: self.copy_resume,
         }
+    }
+}
+
+#[cfg(test)]
+mod material_migration_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_patch16_default_is_upgraded_for_glass_and_acrylic() {
+        for material in [MaterialMode::Glass, MaterialMode::Acrylic] {
+            let mut settings = Settings::default();
+            settings.material = material;
+            settings.transparency_percent = 25;
+            assert!(migrate_legacy_material_opacity(&mut settings));
+            assert_eq!(settings.transparency_percent, 45);
+        }
+    }
+
+    #[test]
+    fn deliberate_opacity_and_non_blur_modes_are_preserved() {
+        let mut low = Settings::default();
+        low.material = MaterialMode::Glass;
+        low.transparency_percent = 20;
+        assert!(!migrate_legacy_material_opacity(&mut low));
+        assert_eq!(low.transparency_percent, 20);
+
+        let mut color = Settings::default();
+        color.material = MaterialMode::Color;
+        color.transparency_percent = 25;
+        assert!(!migrate_legacy_material_opacity(&mut color));
+        assert_eq!(color.transparency_percent, 25);
     }
 }

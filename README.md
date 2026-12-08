@@ -32,7 +32,7 @@ Patch08 adds Windows OLE drag-out for file selections, per-user This PC / Win+E 
 
 ## Material engine ownership
 
-Solid, Color, Glass and Acrylic are built into MyExplorer. Rust paints the translucent ribbon, address/command bars, navigation sidebar and content surfaces; the Windows backend applies DWM Mica/Acrylic or a legacy composition fallback to the top-level HWND created for MyExplorer. It does not install a shell extension or change the appearance of the separate Windows Explorer process. The Explorer-targeted `ExplorerBlurMica.dll` and its COM registration/unregistration scripts were removed from the Patch15 source package so they cannot be mistaken for a MyExplorer component or run against `explorer.exe`.
+Solid, Color, Glass and Acrylic are built into MyExplorer. Rust paints alpha-capable background, ribbon, address/command bars, navigation sidebar, status bar, cards and popup surfaces. On supported Windows 11 builds, the Windows backend applies the documented DWM Mica (Glass) or Desktop Acrylic (Acrylic) system backdrop to MyExplorer's own top-level HWND; older builds use the legacy per-HWND blur-behind/AccentPolicy fallback. Glass/Acrylic surfaces do not receive an accent-color wash; accent tint belongs to Color mode. These effects do not install a shell extension, inject a DLL, or change the appearance of the separate Windows Explorer process. The donor's Explorer-targeted `ExplorerBlurMica.dll` and its COM registration scripts are not packaged or used.
 
 Split view is implemented natively in MyExplorer's Rust tab model in `rust/material-engine/src/ui/splitview.rs`.
 
@@ -80,3 +80,10 @@ Patch15 captures CF_HDROP Ctrl+V at the eframe raw-input boundary, keeps a one-s
 ## Patch16 — file Ctrl+V event coalescing fix
 
 Patch16 consumes both the plain file Ctrl/Command+V keydown and its paired egui Paste event, preventing a synthesized text Paste from leaking through after the filesystem paste is queued. Paste-only input and repeated-key suppression remain covered; modified shortcuts and text-editor handling are preserved. See `PATCH16-CHANGELOG.md` and `PATCH16-VERIFICATION.md`.
+
+
+## Patch17 — file paste recovery and full-window material surfaces
+
+Patch17 adds an HWND-scoped native Ctrl+V rising-edge fallback alongside the eframe event route, coalesces keydown/Paste events, dispatches one file transfer after the UI frame, and displays a visible failure toast when the file clipboard contains no usable paths. A real CF_HDROP payload takes precedence over stale egui text-focus state; ordinary text-only paste and modified shortcuts remain intact.
+
+The material fix makes the main window, default egui panel/widget fills, status bar and content surfaces alpha-capable so the native backdrop can actually show through. Supported Windows 11 builds use public DWM Mica/Desktop Acrylic as primary composition; legacy AccentPolicy/blur-behind is used only as a fallback. Glass/Acrylic are neutral materials and no longer inherit the accent wash used by Color. All effects remain scoped to MyExplorer's HWND; no Windows Explorer process integration is installed. See `PATCH17-CHANGELOG.md`, `PATCH17-VERIFICATION.md` and `PATCH17-BUILD-STATUS.md`.

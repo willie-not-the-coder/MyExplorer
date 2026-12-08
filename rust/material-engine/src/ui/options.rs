@@ -605,7 +605,13 @@ fn copy(app: &mut App, ui: &mut Ui) {
     note(ui, t("During a transfer: pause / resume, skip the current file, cancel, and see the list of files. Failed files can be retried at the end."));
 }
 
-fn surface_appearance_controls(ui: &mut Ui, label: &str, appearance: &mut SurfaceAppearance, enabled: bool) {
+fn surface_appearance_controls(
+    ui: &mut Ui,
+    label: &str,
+    appearance: &mut SurfaceAppearance,
+    enabled: bool,
+    allow_tint: bool,
+) {
     group(ui, label);
     ui.add_enabled_ui(enabled, |ui| {
         ui.horizontal(|ui| {
@@ -614,10 +620,12 @@ fn surface_appearance_controls(ui: &mut Ui, label: &str, appearance: &mut Surfac
                 ui.add(egui::Slider::new(&mut appearance.transparency_percent, 0..=50).suffix("%").show_value(true));
             });
         });
-        ui.horizontal(|ui| {
-            ui.label(t("Tint strength"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(egui::Slider::new(&mut appearance.tint_percent, 0..=100).suffix("%").show_value(true));
+        ui.add_enabled_ui(allow_tint, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(t("Tint strength"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(egui::Slider::new(&mut appearance.tint_percent, 0..=100).suffix("%").show_value(true));
+                });
             });
         });
     });
@@ -709,6 +717,7 @@ fn appearance(app: &mut App, ui: &mut Ui) {
                 &[(CornerStyle::Default, t("Default")), (CornerStyle::Rounded, t("Rounded")), (CornerStyle::Square, t("Square"))],
             );
             note(ui, t("Default follows the installed Windows version: rounded corners on Windows 11 and square corners on Windows 10."));
+            let previous_material = app.s.material;
             segmented(
                 ui, t("Transparency"), &mut app.s.material,
                 &[
@@ -718,6 +727,14 @@ fn appearance(app: &mut App, ui: &mut Ui) {
                     (MaterialMode::Acrylic, t("Acrylic")),
                 ],
             );
+            // Switching an existing Patch16 profile (whose default was 25%)
+            // to a blur material should reveal enough of the HWND backdrop.
+            if app.s.material != previous_material
+                && matches!(app.s.material, MaterialMode::Glass | MaterialMode::Acrylic)
+                && app.s.transparency_percent == 25
+            {
+                app.s.transparency_percent = 45;
+            }
             ui.add_space(6.0);
             ui.add_enabled_ui(app.s.material != MaterialMode::Solid, |ui| {
                 ui.horizontal(|ui| {
@@ -727,11 +744,11 @@ fn appearance(app: &mut App, ui: &mut Ui) {
                     });
                 });
             });
-            note(ui, t("Manual transparency is limited to 50%. Panel opacity and tint can be tuned independently. Windows compositor support affects blur quality."));
-            surface_appearance_controls(ui, t("Ribbon"), &mut app.s.ribbon_appearance, app.s.material != MaterialMode::Solid);
-            surface_appearance_controls(ui, t("Address bar"), &mut app.s.address_appearance, app.s.material != MaterialMode::Solid);
-            surface_appearance_controls(ui, t("Command bar"), &mut app.s.command_appearance, app.s.material != MaterialMode::Solid);
-            surface_appearance_controls(ui, t("Sidebar"), &mut app.s.sidebar_appearance, app.s.material != MaterialMode::Solid);
+            note(ui, t("Glass uses Mica (or legacy clear blur), Acrylic uses Desktop Acrylic (or its legacy acrylic fallback), and Color uses the accent tint. Surface transparency is limited to 50%. These effects apply only to the MyExplorer window."));
+            surface_appearance_controls(ui, t("Ribbon"), &mut app.s.ribbon_appearance, app.s.material != MaterialMode::Solid, app.s.material == MaterialMode::Color);
+            surface_appearance_controls(ui, t("Address bar"), &mut app.s.address_appearance, app.s.material != MaterialMode::Solid, app.s.material == MaterialMode::Color);
+            surface_appearance_controls(ui, t("Command bar"), &mut app.s.command_appearance, app.s.material != MaterialMode::Solid, app.s.material == MaterialMode::Color);
+            surface_appearance_controls(ui, t("Sidebar"), &mut app.s.sidebar_appearance, app.s.material != MaterialMode::Solid, app.s.material == MaterialMode::Color);
         }
         _ => {
             use crate::settings::FontFamilyChoice;

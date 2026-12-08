@@ -6,7 +6,7 @@ use std::fs::Metadata;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use windows::core::{s, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, POINT};
@@ -286,6 +286,38 @@ pub fn spawn_new_window(path: Option<&Path>) {
 // ---------------------------------------------------------------------------
 // Clipboard (CF_HDROP + "Preferred DropEffect"), interoperable with Explorer.
 
+static FILE_PASTE_CHORD_HELD: AtomicBool = AtomicBool::new(false);
+
+/// Detect a Ctrl+V edge from Win32 when the window is foreground. Eframe's
+/// event stream remains the primary path; this covers Windows/egui backends
+/// that translate the chord to a system Paste event or omit the keydown.
+pub fn native_file_paste_shortcut_pressed(has_file_clipboard: bool) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let raw = MAIN_HWND.load(Ordering::Relaxed);
+    if raw == 0 {
+        FILE_PASTE_CHORD_HELD.store(false, Ordering::Relaxed);
+        return false;
+    }
+    let hwnd = HWND(raw as *mut core::ffi::c_void);
+    let foreground = unsafe { GetForegroundWindow() == hwnd };
+    let down = if foreground {
+        unsafe {
+            let ctrl = GetAsyncKeyState(0x11) < 0
+                || GetAsyncKeyState(0xA2) < 0
+                || GetAsyncKeyState(0xA3) < 0;
+            let alt = GetAsyncKeyState(0x12) < 0;
+            let shift = GetAsyncKeyState(0x10) < 0;
+            let v = GetAsyncKeyState(0x56) < 0;
+            ctrl && v && !alt && !shift
+        }
+    } else {
+        false
+    };
+    let was_down = FILE_PASTE_CHORD_HELD.swap(down, Ordering::Relaxed);
+    has_file_clipboard && down && !was_down
+}
+
 fn open_clipboard_retry() -> bool {
     // OpenClipboard(NULL) is valid for reads, but it is not valid for our
     // EmptyClipboard + SetClipboardData write sequence: Windows assigns a NULL
@@ -387,13 +419,28 @@ pub fn clipboard_sequence_number() -> Option<u32> {
 
 pub fn get_clipboard_files() -> Option<(Vec<PathBuf>, bool)> {
     unsafe {
-        if !clipboard_has_files() || !open_clipboard_retry() {
+        if !clipboard_has_files() {
+            crate::startup::log("CF_HDROP read skipped: clipboard format is not available");
+            return None;
+        }
+        if !open_clipboard_retry() {
+            crate::startup::log("CF_HDROP read failed: could not open the Windows clipboard");
             return None;
         }
         let result = (|| {
-            let h = GetClipboardData(CF_HDROP.0 as u32).ok()?;
+            let h = match GetClipboardData(CF_HDROP.0 as u32) {
+                Ok(handle) => handle,
+                Err(error) => {
+                    crate::startup::log(format!("CF_HDROP GetClipboardData failed: {error}"));
+                    return None;
+                }
+            };
             let hdrop = HDROP(h.0);
             let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, None);
+            if count == 0 {
+                crate::startup::log("CF_HDROP contains zero file paths");
+                return None;
+            }
             let mut files = Vec::with_capacity(count as usize);
             for i in 0..count {
                 let len = DragQueryFileW(hdrop, i, None) as usize;
@@ -414,6 +461,11 @@ pub fn get_clipboard_files() -> Option<(Vec<PathBuf>, bool)> {
             Some((files, cut))
         })();
         let _ = CloseClipboard();
+        if let Some((paths, cut)) = &result {
+            crate::startup::log(format!("CF_HDROP read succeeded: {} path(s), cut={cut}", paths.len()));
+        } else {
+            crate::startup::log("CF_HDROP read returned no usable filesystem paths");
+        }
         result
     }
 }
@@ -711,14 +763,12 @@ struct WindowCompositionAttributeData {
     size: usize,
 }
 
-/// Applies the Rust material engine to the complete MyExplorer HWND.
-/// This affects only the top-level HWND returned by eframe for this MyExplorer
-/// process. No Explorer COM extension, shell registration, or Explorer process
-/// modification is involved; panel tint/opacity is rendered by the Rust palette.
-/// Glass maps to the DWM Mica base backdrop on Windows 11 22H2+ (legacy
-/// blur-behind otherwise); Acrylic maps to Desktop Acrylic with legacy
-/// AccentPolicy fallback. Color remains an accent-tinted translucent palette.
-/// Per-surface opacity/tint is applied separately by `material::apply_palette`.
+/// Applies native material composition to MyExplorer's own top-level HWND.
+/// Supported Windows 11 builds use the documented DWM Mica/Desktop Acrylic
+/// system backdrop as the primary effect. Older Windows builds use the legacy
+/// clear blur-behind or acrylic AccentPolicy fallback. All composition is
+/// applied to MAIN_HWND only; no Explorer COM registration, DLL injection, or
+/// separate explorer.exe mutation occurs.
 pub fn apply_window_appearance(
     material: crate::settings::MaterialMode,
     _transparency_percent: u8,
@@ -763,8 +813,8 @@ pub fn apply_window_appearance(
             crate::startup::log(format!("DWM client-frame extension failed: {error}"));
         }
 
-        // The legacy blur-behind path is only enabled for Glass/Acrylic. Color
-        // mode is tinted translucency without a blur filter.
+        // Clear any previous legacy effect on each mode change. Pre-Windows 11
+        // Glass enables DWM blur-behind; Color remains simple tinted translucency.
         let mut blur = DWM_BLURBEHIND::default();
         blur.dwFlags = DWM_BB_ENABLE;
         blur.fEnable = BOOL(if wants_legacy_blur { 1 } else { 0 });

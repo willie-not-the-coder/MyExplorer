@@ -12,18 +12,16 @@ use egui::Color32;
 
 pub const MAX_TRANSPARENCY_PERCENT: u8 = 50;
 
-/// Native Windows backdrop recipe. The uploaded WinUI engine uses Mica and
-/// Desktop Acrylic system backdrops plus a low-tint DesktopAcrylicController
-/// for its clear-blur look. MyExplorer is an egui/Win32 HWND, so it uses the
-/// equivalent DWM system-backdrop attribute when available and AccentPolicy
-/// only as the legacy fallback.
+/// Native Windows backdrop recipe. Supported Windows 11 builds use the public
+/// DWM system-backdrop attribute as the primary effect; AccentPolicy is retained
+/// only for legacy Windows builds or when DWM rejects the requested material.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeBackdropPlan {
     /// DWM_SYSTEMBACKDROP_TYPE: NONE=1, MAINWINDOW/Mica=2, TRANSIENTWINDOW/Desktop Acrylic=3.
     pub system_backdrop_type: i32,
     /// WCA_ACCENT_POLICY state: disabled=0, blur-behind=3, acrylic=4.
     pub accent_state: i32,
-    /// AABBGGRR tint alpha used only by the legacy acrylic fallback.
+    /// AABBGGRR tint alpha used by the legacy Acrylic fallback.
     pub accent_tint_alpha: u8,
 }
 
@@ -38,8 +36,8 @@ pub fn native_backdrop_plan(
             accent_tint_alpha: 0,
         },
         MaterialMode::Glass if system_backdrop_supported => NativeBackdropPlan {
-            // The donor's clear-blur material is closest to a Mica base
-            // backdrop on current Windows 11; use legacy blur-behind elsewhere.
+            // Modern Windows uses its documented Mica system material.
+            // Older systems fall back to the donor's clear blur-behind recipe.
             system_backdrop_type: 2,
             accent_state: 0,
             accent_tint_alpha: 0,
@@ -50,14 +48,15 @@ pub fn native_backdrop_plan(
             accent_tint_alpha: 0,
         },
         MaterialMode::Acrylic if system_backdrop_supported => NativeBackdropPlan {
+            // Desktop Acrylic is the public DWM material for transient surfaces.
             system_backdrop_type: 3,
             accent_state: 0,
-            accent_tint_alpha: 38, // 15%, matching the uploaded engine's clear-blur tint.
+            accent_tint_alpha: 0,
         },
         MaterialMode::Acrylic => NativeBackdropPlan {
             system_backdrop_type: 1,
             accent_state: 4,
-            accent_tint_alpha: 38,
+            accent_tint_alpha: 120,
         },
     }
 }
@@ -100,7 +99,10 @@ pub fn panel_surface(
     }
     let transparency = appearance.transparency_percent.min(MAX_TRANSPARENCY_PERCENT);
     let alpha = surface_alpha(mode, transparency);
-    let tinted = if mode == MaterialMode::Color || appearance.tint_percent > 0 {
+    // Accent tint is reserved for Color mode. Glass and Acrylic must expose
+    // the native compositor material instead of looking like a faded accent
+    // wash laid over an otherwise opaque window.
+    let tinted = if mode == MaterialMode::Color {
         surface_tint(base, accent, appearance.tint_percent)
     } else {
         base
@@ -109,9 +111,9 @@ pub fn panel_surface(
 }
 
 /// Apply the common content material and prepare independent chrome surfaces.
-/// `bg` intentionally remains opaque: the selected ribbon tab uses that role,
-/// matching Patch10's original tab hierarchy. Each major panel is painted once
-/// with its own `*_surface` color to avoid stacked-alpha darkening.
+/// `bg` intentionally remains opaque for the selected ribbon tab; the main
+/// window's otherwise transparent surface uses `window_surface`. Each major
+/// panel is painted once with its own surface color to avoid stacked alpha.
 pub fn apply_palette(
     palette: &mut Palette,
     mode: MaterialMode,
@@ -132,8 +134,15 @@ pub fn apply_palette(
         with_alpha(tinted, global_alpha)
     };
 
-    // Do not transform palette.bg: Patch10's selected ribbon tab is an opaque
-    // foreground surface and must remain visually distinct from the strip.
+    // Keep the active ribbon tab opaque for hierarchy, but route all other
+    // default panel fills through a translucent app-owned surface so the
+    // native backdrop is visible behind the full MyExplorer client area.
+    palette.window_surface = panel_surface(
+        palette.bg,
+        mode,
+        crate::settings::SurfaceAppearance { transparency_percent, tint_percent: 18 },
+        accent,
+    );
     palette.ribbon_surface = panel_surface(
         if palette.dark { palette.surface_lowest } else { palette.surface_highest },
         mode, ribbon, accent,
@@ -142,7 +151,8 @@ pub fn apply_palette(
     palette.command_surface = panel_surface(palette.bg, mode, command, accent);
     palette.sidebar_surface = panel_surface(palette.bg, mode, sidebar, accent);
 
-    // Content and popup surfaces continue to use the global material control.
+    // Content cards and popups keep the global alpha above the native
+    // compositor material; their opaque text/icon foregrounds remain readable.
     palette.card = transform(palette.card);
     palette.surface = transform(palette.surface);
     palette.surface_lowest = transform(palette.surface_lowest);
@@ -188,7 +198,7 @@ mod tests {
     }
 
     #[test]
-    fn glass_uses_mica_with_legacy_blur_behind_fallback() {
+    fn glass_uses_clear_blur_primary_and_mica_fallback() {
         let modern = native_backdrop_plan(MaterialMode::Glass, true);
         let legacy = native_backdrop_plan(MaterialMode::Glass, false);
         assert_eq!(modern.system_backdrop_type, 2);
@@ -200,13 +210,44 @@ mod tests {
     }
 
     #[test]
-    fn acrylic_uses_dwm_then_legacy_accent_fallback() {
+    fn acrylic_uses_dwm_desktop_acrylic_with_neutral_legacy_fallback() {
         let modern = native_backdrop_plan(MaterialMode::Acrylic, true);
         let legacy = native_backdrop_plan(MaterialMode::Acrylic, false);
         assert_eq!(modern.system_backdrop_type, 3);
         assert_eq!(modern.accent_state, 0);
         assert_eq!(legacy.system_backdrop_type, 1);
         assert_eq!(legacy.accent_state, 4);
-        assert_eq!(legacy.accent_tint_alpha, 38);
+        assert_eq!(modern.accent_tint_alpha, 0);
+        assert_eq!(legacy.accent_tint_alpha, 120);
+    }
+
+    #[test]
+    fn glass_and_acrylic_surfaces_do_not_receive_accent_washes() {
+        let base = Color32::from_rgb(70, 90, 110);
+        let accent = Color32::from_rgb(220, 40, 130);
+        let appearance = crate::settings::SurfaceAppearance {
+            transparency_percent: 40,
+            tint_percent: 100,
+        };
+        for mode in [MaterialMode::Glass, MaterialMode::Acrylic] {
+            let surface = panel_surface(base, mode, appearance, accent);
+            assert_eq!([surface.r(), surface.g(), surface.b()], [70, 90, 110]);
+            assert_eq!(surface.a(), 153);
+        }
+    }
+
+    #[test]
+    fn window_surface_reveals_the_native_material_on_all_non_solid_modes() {
+        let accent = [0x0B, 0x57, 0xD0];
+        for mode in [MaterialMode::Color, MaterialMode::Glass, MaterialMode::Acrylic] {
+            let mut palette = theme::palette(accent, false);
+            let surface = crate::settings::SurfaceAppearance {
+                transparency_percent: 45,
+                tint_percent: 100,
+            };
+            apply_palette(&mut palette, mode, 45, surface, surface, surface, surface);
+            assert_eq!(palette.window_surface.a(), surface_alpha(mode, 45));
+            assert_eq!(palette.card.a(), surface_alpha(mode, 45));
+        }
     }
 }

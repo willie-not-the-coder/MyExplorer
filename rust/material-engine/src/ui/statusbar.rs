@@ -14,7 +14,7 @@ pub const HEIGHT: f32 = 30.0;
 pub fn show(app: &mut App, ui: &mut Ui) {
     let p = app.pal;
     let rect = ui.max_rect();
-    ui.painter().rect_filled(rect, 0, p.bg);
+    ui.painter().rect_filled(rect, 0, p.window_surface);
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect.shrink2(vec2(16.0, 0.0)))

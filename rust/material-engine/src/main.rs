@@ -86,17 +86,16 @@ fn is_initial_file_paste_shortcut(event: &egui::Event, has_file_clipboard: bool)
         )
 }
 
-/// Capture a native file-paste request at the raw-input boundary. Keeping the
-/// request separate from egui's widget event queue avoids depending on whether
-/// egui retains a key event after TextEdit processing. The caller only invokes
-/// this when the previous-frame focus did not belong to a text editor; the UI
-/// checks the freshly-calculated focus again before dispatching the command.
+/// Capture a native file-paste request at the raw-input boundary. A real
+/// Windows CF_HDROP clipboard is a filesystem payload, not text; it takes
+/// priority over egui's broad keyboard-focus hint. Text-only Ctrl+V is left
+/// entirely to egui and the focused editor.
 fn capture_file_paste_events(
     events: &mut Vec<egui::Event>,
     has_file_clipboard: bool,
-    text_input_focused_before_frame: bool,
+    native_chord_pressed: bool,
 ) -> bool {
-    if !has_file_clipboard || text_input_focused_before_frame {
+    if !has_file_clipboard {
         return false;
     }
 
@@ -104,19 +103,45 @@ fn capture_file_paste_events(
         event,
         egui::Event::Key { key: egui::Key::V, pressed: true, .. }
     ));
-    let has_file_keydown = events.iter().any(|event| is_file_paste_shortcut(event, true));
-    let has_initial_file_keydown = events.iter().any(|event| is_initial_file_paste_shortcut(event, true));
+    let native_keydown = |event: &egui::Event| {
+        native_chord_pressed && matches!(
+            event,
+            egui::Event::Key {
+                key: egui::Key::V,
+                pressed: true,
+                modifiers,
+                ..
+            } if !modifiers.alt && !modifiers.shift
+        )
+    };
+    let is_file_keydown = |event: &egui::Event| {
+        is_file_paste_shortcut(event, true) || native_keydown(event)
+    };
+    let has_file_keydown = events.iter().any(|event| is_file_keydown(event));
+    let has_initial_file_keydown = events.iter().any(|event| {
+        is_initial_file_paste_shortcut(event, true)
+            || (native_chord_pressed && matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::V,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                    ..
+                } if !modifiers.alt && !modifiers.shift
+            ))
+    });
     let has_paste_event = events.iter().any(|event| matches!(event, egui::Event::Paste(_)));
 
     // Some platform integrations emit both the physical Ctrl/Command+V key
-    // event and a synthesized egui Paste event for the same gesture. Once a
-    // file-paste keydown is present, the Paste event is a duplicate and must be
-    // consumed as well; otherwise it can leak into a TextEdit after the file
-    // transfer has already been queued. A Paste-only event is also consumed.
-    // Modified V shortcuts (Ctrl+Shift+V, Alt+V) are deliberately preserved.
-    let consume_paste_event = has_file_keydown || (has_paste_event && !has_v_keydown);
+    // event and a synthesized egui Paste event for the same gesture. The
+    // native Win32 chord poll is also authoritative when egui drops modifier
+    // bits or omits the V keydown entirely. Consume both halves, and dispatch
+    // only one request for the rising edge. Modified V shortcuts are preserved.
+    let consume_paste_event = has_file_keydown || native_chord_pressed
+        || (has_paste_event && !has_v_keydown);
     events.retain(|event| {
-        if is_file_paste_shortcut(event, true) {
+        if is_file_keydown(event) {
             return false; // swallow both the initial press and auto-repeat
         }
         if consume_paste_event && matches!(event, egui::Event::Paste(_)) {
@@ -125,7 +150,9 @@ fn capture_file_paste_events(
         true
     });
 
-    has_initial_file_keydown || (has_paste_event && !has_v_keydown && !has_file_keydown)
+    has_initial_file_keydown
+        || native_chord_pressed
+        || (has_paste_event && !has_v_keydown && !has_file_keydown)
 }
 
 #[cfg(test)]
@@ -215,10 +242,39 @@ mod file_paste_shortcut_tests {
     }
 
     #[test]
-    fn text_editor_focus_leaves_file_paste_events_for_text_editing() {
+    fn file_clipboard_payload_is_captured_even_when_egui_reports_keyboard_focus() {
+        // The helper intentionally has no generic egui-focus gate: CF_HDROP is
+        // a file operation and not a string that TextEdit can paste.
         let mut events = vec![ctrl_v(Modifiers::COMMAND, false)];
-        assert!(!capture_file_paste_events(&mut events, true, true));
-        assert_eq!(events.len(), 1);
+        assert!(capture_file_paste_events(&mut events, true, false));
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn native_chord_fallback_captures_v_when_egui_drops_modifier_bits() {
+        let mut events = vec![
+            ctrl_v(Modifiers::default(), false),
+            Event::Paste("synthesized duplicate".into()),
+        ];
+        assert!(capture_file_paste_events(&mut events, true, true));
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn native_chord_fallback_captures_even_when_egui_omits_key_and_paste_events() {
+        let mut events = Vec::new();
+        assert!(capture_file_paste_events(&mut events, true, true));
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn native_chord_fallback_preserves_shift_and_alt_shortcuts() {
+        let mut events = vec![
+            ctrl_v(Modifiers::COMMAND | Modifiers::SHIFT, false),
+            Event::Paste("modified shortcut".into()),
+        ];
+        assert!(!capture_file_paste_events(&mut events, true, false));
+        assert_eq!(events.len(), 2);
     }
 
     #[test]
@@ -290,17 +346,14 @@ impl eframe::App for Shell {
         // and is now dispatched once, after this same fresh focus calculation.
         app.handle_keys(&ctx);
         if std::mem::take(&mut self.pending_file_paste) {
-            let can_paste = !app.text_input_focused
-                && app.dialog.is_none()
+            let can_paste = app.dialog.is_none()
                 && app.conflict.is_none()
                 && app.palette.is_none()
                 && app.tab().loc.target_dir().is_some();
             if can_paste {
                 app.cmds.retain(|command| !matches!(command, app::Cmd::Paste));
-                startup::log("Ctrl+V: captured native file paste; queued one post-focus Cmd::Paste");
+                startup::log("Ctrl+V: captured CF_HDROP/local file payload; queued one post-focus Cmd::Paste");
                 app.cmds.push(app::Cmd::Paste);
-            } else if app.text_input_focused {
-                startup::log("Ctrl+V: file paste left to focused text editor");
             } else {
                 startup::log("Ctrl+V: file paste suppressed by modal UI or non-filesystem location");
             }
@@ -394,18 +447,36 @@ impl eframe::App for Shell {
             });
         }
 
-        let wants_text_input = ctx.egui_wants_keyboard_input();
+        // Capture file clipboard gestures independently from egui's broad
+        // keyboard-focus hint. A CF_HDROP payload is a filesystem operation,
+        // even if a stale TextEdit focus latch remains set for this frame.
+        let text_focus_before_frame = self.app.text_input_focused;
         let has_file_clipboard = self.app.has_current_file_clipboard();
+        let raw_v_keydown = raw.events.iter().any(|event| matches!(
+            event,
+            egui::Event::Key { key: egui::Key::V, pressed: true, .. }
+        ));
         let mut events = std::mem::take(&mut raw.events);
+        // Poll every frame so the native chord edge latch is reset on key-up
+        // even when the clipboard changes between gestures. This path is
+        // HWND-scoped and cannot react to Ctrl+V in another application.
+        let native_file_paste = platform::native_file_paste_shortcut_pressed(has_file_clipboard);
         let captured_file_paste = capture_file_paste_events(
-            &mut events, has_file_clipboard, wants_text_input,
+            &mut events, has_file_clipboard, native_file_paste,
         );
-        if captured_file_paste {
-            self.pending_file_paste = true;
+        if raw_v_keydown {
             startup::log(format!(
-                "Ctrl+V: raw-input file paste captured; CF_HDROP_or_local_files={has_file_clipboard}; text_focus_before_frame={wants_text_input}"
+                "Ctrl+V raw event: file_source={has_file_clipboard}; text_focus={text_focus_before_frame}; native_edge={native_file_paste}"
             ));
         }
+        if captured_file_paste || native_file_paste {
+            self.pending_file_paste = true;
+            ctx.request_repaint();
+            startup::log(format!(
+                "Ctrl+V: file paste captured; source_available={has_file_clipboard}; event_capture={captured_file_paste}; native_fallback={native_file_paste}; previous_text_focus={text_focus_before_frame}"
+            ));
+        }
+        let wants_text_input = text_focus_before_frame;
         let incoming_has_text_paste = events.iter().any(|event| matches!(event, egui::Event::Paste(_)));
         for ev in events {
             if let egui::Event::Key { key: egui::Key::V, pressed: true, repeat: false, modifiers, .. } = &ev {
@@ -417,9 +488,9 @@ impl eframe::App for Shell {
                     ));
                 }
             }
-            // Do not synthesize a textual representation for CF_HDROP. When a
-            // text editor owns focus, capture_file_paste_events leaves the OS
-            // event intact so egui's normal text clipboard path can handle it.
+            // Do not synthesize a textual representation for CF_HDROP. The
+            // file-paste helper already consumed the matching key/Paste event;
+            // modified combinations not recognized as file-paste stay intact.
             if has_file_clipboard && matches!(&ev, egui::Event::Paste(_)) {
                 raw.events.push(ev);
                 continue;

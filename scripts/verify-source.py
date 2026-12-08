@@ -261,17 +261,21 @@ require("split_ratio" in splitview and "app.save_settings()" in splitview,
         "Split sash ratio is not persisted")
 
 # Built-in material effects are hosted by the current MyExplorer HWND only.
-require("MaterialMode::Glass" in windows and "MaterialMode::Acrylic" in windows,
+require("crate::settings::MaterialMode" in windows and
+        "accent_state," in windows and
+        "plan.accent_state" in windows and
+        "accent_state: 3" in read("rust/material-engine/src/material.rs") and
+        "accent_state: 4" in read("rust/material-engine/src/material.rs"),
         "Glass/Acrylic composition modes are not connected to the Windows layer")
 require("SetWindowCompositionAttribute" in windows and "GetProcAddress" in windows,
         "Composition API is not dynamically resolved")
 require("MAIN_HWND.load(Ordering::Relaxed)" in windows and
         "MyExplorer built-in material target" in windows and
-        "top-level HWND returned by eframe for this MyExplorer" in windows,
+        "MyExplorer's own top-level HWND" in windows,
         "Built-in material code does not explicitly target MyExplorer's own top-level window")
 require(not (ROOT / "third_party/blur-engine-reference").exists(),
         "Explorer-targeted COM DLL or registration scripts are still shipped in the source tree")
-require("were removed from the Patch15 source package" in readme,
+require("not packaged or used" in readme,
         "README does not document removal of the Explorer-targeted COM payload")
 require("ExplorerBlurMica.dll" not in installer and "register.cmd" not in installer,
         "Installer attempts to install/register the Explorer COM DLL")
@@ -510,7 +514,9 @@ require("actual.matches_exact(expected)" in app and "actual.command |= actual.ct
 require("capture_file_paste_events(" in main_rs and
         "self.pending_file_paste = true" in main_rs and
         "std::mem::take(&mut self.pending_file_paste)" in main_rs and
-        "Ctrl+V: raw-input file paste captured" in main_rs and
+        "Ctrl+V raw event: file_source=" in main_rs and
+        "native_file_paste_shortcut_pressed(has_file_clipboard)" in main_rs and
+        "ctx.request_repaint();" in main_rs and
         "has_current_file_clipboard" in main_rs,
         "Ctrl+V raw input hook does not deterministically route file clipboard paste")
 ui_frame = main_rs[main_rs.index("ui::root(app, ui);"):main_rs.index("ui::dialogs::show(app, &ctx);")]
@@ -532,10 +538,14 @@ require("dialog_width = (viewport.width() * (2.0 / 3.0))" in read("rust/material
         "dialog_height = (viewport.height() * (2.0 / 3.0))" in read("rust/material-engine/src/ui/dialogs.rs") and
         "ui.available_height()" in read("rust/material-engine/src/ui/options.rs"),
         "Disk Analyzer and Settings do not size responsively to approximately two thirds of the current window")
-require("backdrop_accepted = DwmSetWindowAttribute" in windows and "DWMWA_SYSTEMBACKDROP_TYPE" in windows and
+require("MyExplorer built-in material target: HWND=0x" in windows and
+        "SetWindowCompositionAttribute" in windows and
+        "DWMWA_SYSTEMBACKDROP_TYPE" in windows and
+        "backdrop_accepted = DwmSetWindowAttribute(" in windows and
+        "wants_legacy_blur" in windows and
         "crate::material::apply_palette(" in app and
         "pub fn apply_palette" in read("rust/material-engine/src/material.rs"),
-        "Full-window DWM backdrop is not paired with the Rust surface-opacity engine")
+        "MyExplorer-owned native Glass/Acrylic composition is not paired with the Rust surface-opacity engine")
 require("let text_focus = self.text_input_focused;" in app and
         "consume(sc(ctrl, Key::Z))" in app and "consume(sc(ctrl, Key::V))" in app and
         "app.text_input_focused = false" in content,
@@ -576,7 +586,8 @@ require("pub const MAX_TRANSPARENCY_PERCENT: u8 = 50" in material_rs and
 require("MaterialMode::Solid" in options and "MaterialMode::Color" in options and
         "MaterialMode::Glass" in options and "MaterialMode::Acrylic" in options,
         "Solid, Color, Glass and Acrylic material modes are not all exposed")
-require("Do not transform palette.bg" in material_rs and
+require("bg` intentionally remains opaque" in material_rs and
+        "palette.window_surface = panel_surface" in material_rs and
         "palette.card = transform(palette.card)" in material_rs and
         "palette.ribbon_surface = panel_surface" in material_rs and
         "palette.address_surface = panel_surface" in material_rs and
@@ -619,7 +630,7 @@ require("app.handle_keys(&ctx);" in ui_frame and
         "std::mem::take(&mut self.pending_file_paste)" in ui_frame and
         "app.cmds.push(app::Cmd::Paste)" in ui_frame and
         ui_frame.index("app.handle_keys(&ctx);") < ui_frame.index("std::mem::take(&mut self.pending_file_paste)") < ui_frame.index("app.run_cmds(&ctx);") and
-        "captured native file paste; queued one post-focus Cmd::Paste" in ui_frame,
+        "captured CF_HDROP/local file payload; queued one post-focus Cmd::Paste" in ui_frame,
         "Ctrl+V file clipboard is not dispatched once after current-frame focus refresh")
 require("let down = egui_down || (crate::platform::has_native_drag() && crate::platform::primary_button_down())" in app,
         "External drag promotion still depends only on egui pointer state after WM_MOUSELEAVE")
@@ -652,23 +663,35 @@ require("let owner = HWND(raw as *mut core::ffi::c_void)" in windows and
 require("capture_file_paste_events(" in main_rs and
         "self.pending_file_paste = true" in main_rs and
         "std::mem::take(&mut self.pending_file_paste)" in main_rs and
-        "captured native file paste; queued one post-focus Cmd::Paste" in main_rs and
-        "file paste left to focused text editor" in main_rs,
+        "captured CF_HDROP/local file payload; queued one post-focus Cmd::Paste" in main_rs and
+        "native_file_paste_shortcut_pressed(has_file_clipboard)" in main_rs and
+        "file paste left to focused text editor" not in main_rs,
         "File clipboard Ctrl+V is not captured at raw input and dispatched once after current-frame focus")
 require("use super::{capture_file_paste_events, is_file_paste_shortcut, is_initial_file_paste_shortcut};" in main_rs and
         "repeated_file_paste_keydown_is_swallowed_without_a_second_transfer" in main_rs and
         "paste_event_without_a_keydown_queues_one_file_transfer" in main_rs and
         "modified_paste_is_not_captured_or_removed" in main_rs and
-        "text_editor_focus_leaves_file_paste_events_for_text_editing" in main_rs,
+        "file_clipboard_payload_is_captured_even_when_egui_reports_keyboard_focus" in main_rs and
+        "native_chord_fallback_captures_v_when_egui_drops_modifier_bits" in main_rs,
         "File-paste event pipeline lacks runtime-path regression tests")
-require("let consume_paste_event = has_file_keydown || (has_paste_event && !has_v_keydown);" in main_rs and
+require("let consume_paste_event = has_file_keydown || native_chord_pressed" in main_rs and
         "if consume_paste_event && matches!(event, egui::Event::Paste(_))" in main_rs and
+        "native_chord_pressed" in main_rs and
         "keydown_and_paste_event_are_coalesced_into_one_request" in main_rs and
         "repeated_keydown_and_paste_event_are_consumed_without_second_transfer" in main_rs,
         "File Ctrl+V keydown plus synthesized Paste events are not both consumed/coalesced")
-require("let wants_legacy_blur = material == crate::settings::MaterialMode::Glass" in windows and
-        "!supports_backdrop && !supports_legacy_mica" in windows,
-        "Legacy blur-behind is stacked beneath a modern Windows 11 system backdrop")
+require("let backdrop_type = plan.system_backdrop_type" in windows and
+        "backdrop_accepted = DwmSetWindowAttribute(" in windows and
+        "if accent_state != 0 || !modern_material" in windows and
+        "DwmEnableBlurBehindWindow(hwnd, &blur)" in windows and
+        "MAIN_HWND.load(Ordering::Relaxed)" in windows,
+        "Modern DWM material is not primary or legacy blur is not isolated to the MyExplorer HWND")
+require("modern_material && backdrop_accepted" in windows and
+        "if accent_state != 0 || !modern_material" in windows and
+        "DWMWA_SYSTEMBACKDROP_TYPE" in windows and
+        "v.panel_fill = p.window_surface" in read("rust/material-engine/src/ui/theme.rs") and
+        "w.noninteractive.bg_fill = p.window_surface" in read("rust/material-engine/src/ui/theme.rs"),
+        "Modern DWM backdrops are not left active beneath the alpha-capable main UI panels")
 require("fn enforce_custom_titlebar(hwnd: HWND)" in windows and
         "let current = GetWindowLongPtrW(hwnd, GWL_STYLE);" in windows and
         "let previous = SetWindowLongPtrW(hwnd, GWL_STYLE, updated);" in windows and
@@ -692,8 +715,48 @@ require("pub fn clamp_transparency" in material_rs and
         "palette.address_surface = panel_surface" in material_rs and
         "palette.command_surface = panel_surface" in material_rs and
         "palette.sidebar_surface = panel_surface" in material_rs and
-        "Do not transform palette.bg" in material_rs,
+        "palette.window_surface = panel_surface" in material_rs and
+        "palette.card = transform(palette.card)" in material_rs and
+        "p.window_surface" in read("rust/material-engine/src/ui/theme.rs") and
+        "p.window_surface" in read("rust/material-engine/src/ui/statusbar.rs"),
         "Material engine does not enforce 50 percent transparency and apply alpha to shared UI surfaces")
+# Patch17: native file-paste recovery and built-in-only material rendering.
+require("GetAsyncKeyState(0x11)" in windows and
+        "GetAsyncKeyState(0x56)" in windows and
+        "GetForegroundWindow() == hwnd" in windows and
+        "FILE_PASTE_CHORD_HELD.swap(down, Ordering::Relaxed)" in windows and
+        "has_file_clipboard && down && !was_down" in windows,
+        "Native Ctrl+V fallback is not edge-triggered and scoped to the MyExplorer foreground HWND")
+require("capture_file_paste_events(" in main_rs and
+        "&mut events, has_file_clipboard, native_file_paste" in main_rs and
+        "native_chord_fallback_captures_even_when_egui_omits_key_and_paste_events" in main_rs and
+        "native_chord_fallback_preserves_shift_and_alt_shortcuts" in main_rs and
+        "No accessible files are available on the clipboard" in app,
+        "Ctrl+V fallback lacks event-coalescing coverage or a visible failure reason")
+require("accent_state: 3" in material_rs and
+        "accent_state: 4" in material_rs and
+        "accent_tint_alpha: 120" in material_rs and
+        "MaterialMode::Glass if system_backdrop_supported" in material_rs and
+        "MaterialMode::Acrylic if system_backdrop_supported" in material_rs and
+        "glass_and_acrylic_surfaces_do_not_receive_accent_washes" in material_rs and
+        "window_surface_reveals_the_native_material_on_all_non_solid_modes" in material_rs,
+        "Glass/Acrylic modes are not neutral native material presets with translucent Rust surfaces")
+require('surface_appearance_controls(ui, t("Address bar")' in options and
+        "app.s.material == MaterialMode::Color" in options and
+        "Glass uses Mica (or legacy clear blur), Acrylic uses Desktop Acrylic" in options and
+        "window_surface: n(94.0)" in theme and
+        "v.panel_fill = p.window_surface" in theme,
+        "Appearance controls still tint Glass/Acrylic or fail to expose alpha on main window surfaces")
+require("migrate_legacy_material_opacity" in read("rust/material-engine/src/settings.rs") and
+        "legacy_patch16_default_is_upgraded_for_glass_and_acrylic" in read("rust/material-engine/src/settings.rs") and
+        "deliberate_opacity_and_non_blur_modes_are_preserved" in read("rust/material-engine/src/settings.rs") and
+        "app.s.transparency_percent = 45" in options,
+        "Existing Patch16 Glass/Acrylic profiles do not receive the stronger default material opacity")
+require(not (ROOT / "third_party/blur-engine-reference/ExplorerBlurMica.dll").exists() and
+        not (ROOT / "third_party/blur-engine-reference/register.cmd").exists() and
+        not (ROOT / "third_party/blur-engine-reference/uninstall.cmd").exists(),
+        "Explorer-targeted COM material payload must not be shipped or registered by MyExplorer")
+
 titlebar_rs = read("rust/material-engine/src/ui/titlebar.rs")
 require("painter.rect_filled(r, radius, p.bg)" in titlebar_rs and
         "color.unwrap_or(p.on_surface_variant)" in titlebar_rs and

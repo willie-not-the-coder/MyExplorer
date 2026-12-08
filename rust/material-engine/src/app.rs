@@ -2048,6 +2048,7 @@ impl App {
                         "file paste has no usable CF_HDROP source (local_clip={}, os_clipboard_files={})",
                         self.clip.is_some(), crate::platform::clipboard_has_files()
                     ));
+                    self.toast(t("No accessible files are available on the clipboard"));
                     return;
                 }
             }

@@ -30,8 +30,10 @@ pub struct Palette {
     pub warning: Color32,
     pub scrim: Color32,
     pub shadow: Color32,
-    /// Opaque semantic background used for active ribbon tabs and controls.
+    /// Opaque semantic background used for the selected ribbon tab.
     pub bg: Color32,
+    /// Main window/panel background; alpha-capable for Glass and Acrylic.
+    pub window_surface: Color32,
     /// Independently composited window chrome surfaces.
     pub ribbon_surface: Color32,
     pub address_surface: Color32,
@@ -211,6 +213,7 @@ pub fn palette(seed: [u8; 3], dark: bool) -> Palette {
             scrim: Color32::from_black_alpha(90),
             shadow: Color32::from_black_alpha(40),
             bg: n(94.0),
+            window_surface: n(94.0),
             ribbon_surface: n(90.0),
             address_surface: n(94.0),
             command_surface: n(94.0),
@@ -247,6 +250,7 @@ pub fn palette(seed: [u8; 3], dark: bool) -> Palette {
             scrim: Color32::from_black_alpha(140),
             shadow: Color32::from_black_alpha(90),
             bg: n(10.0),
+            window_surface: n(10.0),
             ribbon_surface: n(4.0),
             address_surface: n(10.0),
             command_surface: n(10.0),
@@ -319,7 +323,7 @@ pub fn apply(ctx: &egui::Context, p: &Palette, corner_style: crate::settings::Co
     v.override_text_color = None;
     // Preserve p's alpha channel so Glass/Acrylic allow DWM backdrop blur
     // through surfaces while Solid stays fully opaque.
-    v.panel_fill = p.bg;
+    v.panel_fill = p.window_surface;
     v.window_fill = p.surface_container;
     v.window_stroke = Stroke::new(1.0, p.outline_variant.gamma_multiply(0.6));
     v.window_corner_radius = CornerRadius::same(corner_radius(corner_style, 20));
@@ -352,8 +356,8 @@ pub fn apply(ctx: &egui::Context, p: &Palette, corner_style: crate::settings::Co
 
     let radius = CornerRadius::same(corner_radius(corner_style, 14));
     let w = &mut v.widgets;
-    w.noninteractive.bg_fill = p.bg;
-    w.noninteractive.weak_bg_fill = p.bg;
+    w.noninteractive.bg_fill = p.window_surface;
+    w.noninteractive.weak_bg_fill = p.window_surface;
     w.noninteractive.bg_stroke = Stroke::new(1.0, p.outline_variant);
     w.noninteractive.fg_stroke = Stroke::new(1.0, p.on_surface);
     w.noninteractive.corner_radius = radius;

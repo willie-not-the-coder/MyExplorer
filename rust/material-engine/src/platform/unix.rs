@@ -84,6 +84,10 @@ pub fn clipboard_sequence_number() -> Option<u32> {
     None
 }
 
+pub fn native_file_paste_shortcut_pressed(_has_file_clipboard: bool) -> bool {
+    false
+}
+
 pub fn get_clipboard_files() -> Option<(Vec<PathBuf>, bool)> {
     None
 }
