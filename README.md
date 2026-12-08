@@ -1,4 +1,5 @@
 # MyExplorer
+<img width="1199" height="728" alt="image" src="https://github.com/user-attachments/assets/28f3b698-1e4f-4bb4-bd1f-46a8de98c289" />
 
 MyExplorer is a Rust/egui Windows file manager with Material Symbols, persistent Explorer-style tabs, optional two-pane navigation, archive operations, search, preview, and configurable appearance. The active application and its Settings implementation are in `rust/material-engine/`. The previous C++ implementation remains in the repository as a legacy reference and is not part of the current Windows build.
 
