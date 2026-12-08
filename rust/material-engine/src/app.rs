@@ -2256,7 +2256,23 @@ impl App {
         let alt = Modifiers::ALT;
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
 
+        // The custom caption removes WS_SYSMENU to prevent native caption
+        // buttons from reappearing during layered-window transitions. Preserve
+        // the expected close shortcut in the application's own event path.
+        if consume(sc(alt, Key::F4)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         if modal {
+            return;
+        }
+        // F11 is the explicit borderless-fullscreen toggle. Keep the same
+        // custom titlebar and material lifecycle used by maximize/windowed
+        // transitions; main.rs observes the viewport state and reapplies DWM.
+        if consume(sc(none, Key::F11)) {
+            let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+            ctx.request_repaint();
             return;
         }
         if consume(sc(ctrl, Key::K)) || consume(sc(ctrl, Key::P)) || consume(sc(ctrl, Key::E)) {

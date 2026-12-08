@@ -44,9 +44,16 @@ struct Shell {
     /// A file Ctrl+V captured before egui consumes the raw input. It is
     /// dispatched once after this frame has recalculated the active text focus.
     pending_file_paste: bool,
-    /// Keep the native window hidden until the first themed frame is fully
-    /// painted and the HWND has received its custom caption/backdrop settings.
+    /// Keep the native window hidden until two consecutive, complete themed
+    /// frames have painted and the HWND style/backdrop state is confirmed.
     window_revealed: bool,
+    themed_frames: u8,
+    /// The initial transparent flag is already installed by ViewportBuilder.
+    /// Runtime changes are deferred one frame so winit can apply the viewport
+    /// command before DWM/titlebar styles are reasserted.
+    viewport_transparent: bool,
+    native_appearance_pending: bool,
+    last_window_state: Option<(bool, bool)>,
 }
 
 fn persisted_window_size(inner_rect: Option<egui::Rect>, zoom_factor: f32) -> Option<[f32; 2]> {
@@ -311,21 +318,62 @@ impl eframe::App for Shell {
         #[cfg(windows)]
         {
             let appearance = (app.s.material, app.s.transparency_percent.min(50), app.s.corner_style, app.is_dark(&ctx));
-            // Apply the HWND backdrop and custom-caption style in the first
-            // callback, before ui::root paints anything. Waiting for
-            // first_frame_done exposed a decorated/opaque native frame first,
-            // then visibly replaced it with MyExplorer's themed titlebar.
-            if self.window_handle_set && self.last_appearance != Some(appearance) {
-                startup::log("native window appearance: first-frame apply begin");
-                ctx.send_viewport_cmd(egui::ViewportCommand::Transparent(
-                    appearance.0 != settings::MaterialMode::Solid,
-                ));
-                platform::apply_window_appearance(appearance.0, appearance.1, appearance.2, appearance.3);
-                self.last_appearance = Some(appearance);
-                startup::log(format!(
-                    "native window appearance: applied before UI paint {:?}/{:?}/dark={}",
-                    appearance.0, appearance.2, appearance.3
-                ));
+            let (maximized, fullscreen) = ctx.input(|i| {
+                let viewport = i.viewport();
+                (viewport.maximized.unwrap_or(false), viewport.fullscreen.unwrap_or(false))
+            });
+            let window_state = (maximized, fullscreen);
+            let desired_transparency = appearance.0 != settings::MaterialMode::Solid;
+
+            if self.window_handle_set {
+                // Changing eframe's transparent swapchain can touch Win32
+                // styles. Let the queued viewport command land at the end of
+                // this frame, then reapply DWM and the custom caption on the
+                // next frame. This prevents winit from restoring native
+                // caption controls after our first style pass.
+                if desired_transparency != self.viewport_transparent {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Transparent(desired_transparency));
+                    // Keep winit's borderless setting explicit when the
+                    // transparency swapchain is recreated; the next frame
+                    // reasserts all native caption/system-menu style bits.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+                    self.viewport_transparent = desired_transparency;
+                    self.native_appearance_pending = true;
+                    startup::log(format!(
+                        "viewport transparency transition queued: material={:?}, transparent={desired_transparency}; native style will be reapplied next frame",
+                        appearance.0
+                    ));
+                    ctx.request_repaint();
+                } else if self.native_appearance_pending {
+                    platform::apply_window_appearance(
+                        appearance.0, appearance.1, appearance.2, appearance.3, maximized, fullscreen,
+                    );
+                    self.last_appearance = Some(appearance);
+                    self.last_window_state = Some(window_state);
+                    self.native_appearance_pending = false;
+                    startup::log(format!(
+                        "native window appearance reapplied after viewport transition: mode={:?}, maximized={maximized}, fullscreen={fullscreen}",
+                        appearance.0
+                    ));
+                } else if self.last_appearance != Some(appearance)
+                    || self.last_window_state != Some(window_state)
+                    || !platform::custom_titlebar_ready()
+                {
+                    let state_changed = self.last_window_state != Some(window_state);
+                    let style_repair = !platform::custom_titlebar_ready();
+                    platform::apply_window_appearance(
+                        appearance.0, appearance.1, appearance.2, appearance.3, maximized, fullscreen,
+                    );
+                    self.last_appearance = Some(appearance);
+                    self.last_window_state = Some(window_state);
+                    if style_repair {
+                        self.themed_frames = 0;
+                    }
+                    startup::log(format!(
+                        "native window appearance applied: mode={:?}, state_changed={state_changed}, style_repair={style_repair}, maximized={maximized}, fullscreen={fullscreen}",
+                        appearance.0
+                    ));
+                }
             }
         }
         ui::widgets::set_pal(app.pal, app.s.corner_style);
@@ -383,17 +431,51 @@ impl eframe::App for Shell {
         native_drag_out(app, &ctx);
         app.run_cmds(&ctx);
 
-        // eframe creates the viewport hidden. Reveal it only after the first
-        // complete frame has the saved app theme, custom titlebar and native
-        // backdrop in place. This prevents the default Win32 caption/client
-        // surface from flashing before MyExplorer's own chrome is ready.
+        // Keep the native viewport hidden until the first app frame is marked
+        // complete and two consecutive frames confirm the same saved palette,
+        // window state, DWM backdrop and borderless custom-caption styles. This
+        // prevents a provisional native frame/theme from ever being exposed.
         if !self.window_revealed {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            self.window_revealed = true;
-            startup::log(format!(
-                "initial window revealed after themed first frame: {:?}",
-                app.started.elapsed()
-            ));
+            #[cfg(windows)]
+            let native_ready = {
+                let (maximized, fullscreen) = ctx.input(|i| {
+                    let viewport = i.viewport();
+                    (viewport.maximized.unwrap_or(false), viewport.fullscreen.unwrap_or(false))
+                });
+                let appearance = (
+                    app.s.material,
+                    app.s.transparency_percent.min(50),
+                    app.s.corner_style,
+                    app.is_dark(&ctx),
+                );
+                self.window_handle_set
+                    && app.first_frame_done
+                    && self.last_appearance == Some(appearance)
+                    && self.last_window_state == Some((maximized, fullscreen))
+                    && !self.native_appearance_pending
+                    && platform::custom_titlebar_ready()
+            };
+            #[cfg(not(windows))]
+            let native_ready = app.first_frame_done;
+
+            if native_ready {
+                self.themed_frames = self.themed_frames.saturating_add(1);
+            } else {
+                self.themed_frames = 0;
+            }
+            if self.themed_frames >= 2 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                self.window_revealed = true;
+                startup::log(format!(
+                    "initial window revealed after {} complete themed frames: {:?}",
+                    self.themed_frames,
+                    app.started.elapsed()
+                ));
+            } else {
+                // A hidden viewport does not receive continuous OS paint
+                // requests. Explicitly schedule the confirmation frame.
+                ctx.request_repaint();
+            }
         }
 
         // Remember window size / maximized state.
@@ -746,6 +828,10 @@ fn main() -> eframe::Result {
                 last_appearance: None,
                 pending_file_paste: false,
                 window_revealed: false,
+                themed_frames: 0,
+                viewport_transparent: transparent_window,
+                native_appearance_pending: false,
+                last_window_state: None,
             }))
         }),
     );

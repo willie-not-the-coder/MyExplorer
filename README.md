@@ -1,20 +1,22 @@
 # MyExplorer
 <img width="1199" height="728" alt="image" src="https://github.com/user-attachments/assets/28f3b698-1e4f-4bb4-bd1f-46a8de98c289" />
 
+![](image.png)
+
 MyExplorer is a Rust/egui Windows file manager with Material Symbols, persistent Explorer-style tabs, optional two-pane navigation, archive operations, search, preview, and configurable appearance. The active application and its Settings implementation are in `rust/material-engine/`. The previous C++ implementation remains in the repository as a legacy reference and is not part of the current Windows build.
 
 ## Build on Windows
 
 Requirements: stable Rust, the `x86_64-pc-windows-gnu` target, MSYS2 MinGW-w64 GCC, Windows PowerShell, and Inno Setup 6.
 
-```powershell
+```
 rustup target add x86_64-pc-windows-gnu
 scripts\build\build-explorer.bat
 ```
 
 The batch script creates `rust/material-engine/Cargo.lock` when missing, then builds with `--locked`. Its portable output is `build\MyExplorer-portable.exe`. Build the installer with:
 
-```powershell
+```
 $version = (Get-Content build\build-version.txt -Raw).Trim()
 ISCC.exe "/DAppVersion=$version" installer\MyExplorer.iss
 ```

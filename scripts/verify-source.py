@@ -270,7 +270,7 @@ require("crate::settings::MaterialMode" in windows and
 require("SetWindowCompositionAttribute" in windows and "GetProcAddress" in windows,
         "Composition API is not dynamically resolved")
 require("MAIN_HWND.load(Ordering::Relaxed)" in windows and
-        "MyExplorer built-in material target" in windows and
+        "MyExplorer material apply: HWND=0x" in windows and
         "MyExplorer's own top-level HWND" in windows,
         "Built-in material code does not explicitly target MyExplorer's own top-level window")
 require(not (ROOT / "third_party/blur-engine-reference").exists(),
@@ -320,12 +320,15 @@ require("crate::settings::SurfaceAppearance" in app and
         "Theme cache omits per-surface material/opacity/tint settings, leaving egui widgets with stale surface colors")
 require("window_handle_set" in main_rs and "window handle initialized" in main_rs,
         "Native HWND initialization is not retried/diagnosed")
-require("self.window_handle_set && self.last_appearance != Some(appearance)" in main_rs and
-        "before UI paint" in main_rs and "with_visible(false)" in main_rs and
+require("self.last_appearance != Some(appearance)" in main_rs and
+        "with_visible(false)" in main_rs and
         "ViewportCommand::Visible(true)" in main_rs and
-        "self.window_revealed" in main_rs and
+        "self.window_revealed" in main_rs and "self.themed_frames >= 2" in main_rs and
+        "app.first_frame_done" in main_rs and
+        "platform::custom_titlebar_ready()" in main_rs and
+        main_rs.index("platform::apply_window_appearance(") < main_rs.index("ui::root(app, ui)") and
         "app.first_frame_done && self.last_appearance" not in main_rs,
-        "The default native frame can still flash before the first themed MyExplorer frame")
+        "The default native frame can still flash before two complete themed MyExplorer frames")
 require("with_transparent(transparent_window)" in main_rs and "s.material != settings::MaterialMode::Solid" in main_rs,
         "Solid mode still creates a layered transparent window by default")
 require("DbStartupData" in read("rust/material-engine/src/events.rs") and "AppEvent::DbStartupData" in app,
@@ -543,11 +546,11 @@ require("dialog_width = (viewport.width() * (2.0 / 3.0))" in read("rust/material
         "dialog_height = (viewport.height() * (2.0 / 3.0))" in read("rust/material-engine/src/ui/dialogs.rs") and
         "ui.available_height()" in read("rust/material-engine/src/ui/options.rs"),
         "Disk Analyzer and Settings do not size responsively to approximately two thirds of the current window")
-require("MyExplorer built-in material target: HWND=0x" in windows and
+require("MyExplorer material apply: HWND=0x" in windows and
         "SetWindowCompositionAttribute" in windows and
         "DWMWA_SYSTEMBACKDROP_TYPE" in windows and
-        "backdrop_accepted = DwmSetWindowAttribute(" in windows and
-        "falling back to per-window AccentPolicy state" in windows and
+        "modern_backdrop_accepted = is_material" in windows and
+        "using HWND AccentPolicy fallback" in windows and
         "crate::material::apply_palette(" in app and
         "pub fn apply_palette" in read("rust/material-engine/src/material.rs"),
         "MyExplorer-owned native Glass/Acrylic composition is not paired with the Rust surface-opacity engine")
@@ -686,24 +689,24 @@ require("let consume_paste_event = has_file_keydown || native_chord_pressed" in 
         "repeated_keydown_and_paste_event_are_consumed_without_second_transfer" in main_rs,
         "File Ctrl+V keydown plus synthesized Paste events are not both consumed/coalesced")
 require("let backdrop_type = plan.system_backdrop_type" in windows and
-        "backdrop_accepted = DwmSetWindowAttribute(" in windows and
-        "if accent_state != 0 || !modern_material" in windows and
+        "modern_backdrop_accepted = is_material" in windows and
+        "if use_legacy_material || !modern_backdrop_accepted" in windows and
         "DwmEnableBlurBehindWindow(hwnd, &blur)" not in windows and
-        "legacy AccentPolicy applied to MyExplorer HWND" in windows and
+        "HWND AccentPolicy result" in windows and
         "MAIN_HWND.load(Ordering::Relaxed)" in windows,
         "Modern DWM material is not primary or Win10/11 AccentPolicy fallback is not HWND-scoped")
-require("modern_material && backdrop_accepted" in windows and
-        "if accent_state != 0 || !modern_material" in windows and
+require("modern_backdrop_accepted" in windows and
+        "let margins = if use_legacy_material" in windows and
         "DWMWA_SYSTEMBACKDROP_TYPE" in windows and
         "v.panel_fill = p.window_surface" in read("rust/material-engine/src/ui/theme.rs") and
         "w.noninteractive.bg_fill = p.window_surface" in read("rust/material-engine/src/ui/theme.rs"),
-        "Modern DWM backdrops are not left active beneath the alpha-capable main UI panels")
+        "Modern DWM backdrops are being covered by a full-frame legacy glass extension or opaque UI panels")
 require("fn enforce_custom_titlebar(hwnd: HWND)" in windows and
         "let current = GetWindowLongPtrW(hwnd, GWL_STYLE);" in windows and
-        "let previous = SetWindowLongPtrW(hwnd, GWL_STYLE, updated);" in windows and
-        "updated = current & !(WS_CAPTION.0 as isize)" in windows and
+        "SetWindowLongPtrW(hwnd, GWL_STYLE, updated)" in windows and
+        "WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0" in windows and
         "let Ok(current) = GetWindowLongPtrW" not in windows,
-        "Native caption style is not removed to prevent duplicate system caption buttons")
+        "Native caption and min/max button styles are not removed to prevent duplicate system caption controls")
 require("Slider::new(&mut appearance.transparency_percent, 0..=50)" in options and
         "Slider::new(&mut appearance.tint_percent, 0..=100)" in options,
         "Per-surface transparency/tint controls or the 50 percent ceiling are missing")
@@ -765,10 +768,13 @@ require(not (ROOT / "third_party/blur-engine-reference/ExplorerBlurMica.dll").ex
         "Explorer-targeted COM material payload must not be shipped or registered by MyExplorer")
 
 # Patch18: avoid native-titlebar/theme flash, move non-essential startup work off UI, and correct Win10/11 material fallback.
-require("self.window_handle_set && self.last_appearance != Some(appearance)" in main_rs and
-        "before UI paint" in main_rs and
+require("self.last_appearance != Some(appearance)" in main_rs and
+        "self.last_window_state != Some(window_state)" in main_rs and
+        "native_appearance_pending" in main_rs and
+        "viewport transparency transition queued" in main_rs and
+        "maximized, fullscreen" in main_rs and
         "self.window_handle_set && app.first_frame_done" not in main_rs,
-        "Native DWM material/custom caption is still deferred until after the first visible UI frame")
+        "Native DWM material/custom caption is not reapplied after swapchain, maximized or fullscreen transitions")
 require("system_dark_theme()" in app and "AppsUseLightTheme" in windows and
         "ctx.set_theme(if dark" in app and app.count("theme::apply(ctx, &self.pal, self.s.corner_style)") == 1,
         "Initial theme can use an unknown system-theme fallback or apply the stock palette more than once")
@@ -784,9 +790,11 @@ require("startup-log-writer" in read("rust/material-engine/src/startup.rs") and
         "Synchronous startup logging or non-essential registry/update maintenance still blocks first paint")
 require("DwmEnableBlurBehindWindow(hwnd, &blur)" not in windows and
         "accent_state: 3" in material_rs and "accent_state: 4" in material_rs and
-        "falling back to per-window AccentPolicy state" in windows and
-        "accent_tint_alpha: 38" in material_rs,
-        "Windows 10/11 compatibility still relies on obsolete DWM blur or disables fallback when modern DWM rejects it")
+        "using HWND AccentPolicy fallback" in windows and
+        "accent_tint_alpha: 38" in material_rs and
+        "native_backdrop_plan_for_window" in material_rs and
+        "build < 17_134" in material_rs,
+        "Windows 10/11 compatibility still relies on obsolete DWM blur or lacks state/build-specific fallback")
 require("GetForegroundWindow" in windows and "MAIN_HWND" in windows and
         "DWMWA_SYSTEMBACKDROP_TYPE" in windows and
         "with_transparent(transparent_window)" in main_rs and
@@ -794,9 +802,43 @@ require("GetForegroundWindow" in windows and "MAIN_HWND" in windows and
         "Full-window material backdrop is not kept scoped to the transparent MyExplorer viewport")
 require(".with_visible(false)" in main_rs and
         "ViewportCommand::Visible(true)" in main_rs and
-        "initial window revealed after themed first frame" in main_rs and
+        "initial window revealed after {} complete themed frames" in main_rs and
+        "self.themed_frames >= 2" in main_rs and
         "cc.egui_ctx.request_repaint()" in main_rs,
-        "Startup viewport is not held hidden until the first complete themed frame")
+        "Startup viewport is not held hidden through two complete themed frames")
+
+# Patch20: state-aware fullscreen/material lifecycle and no duplicate native captions.
+require("last_window_state: Option<(bool, bool)>" in main_rs and
+        "viewport.fullscreen.unwrap_or(false)" in main_rs and
+        "platform::apply_window_appearance(" in main_rs and
+        "appearance.3, maximized, fullscreen" in main_rs and
+        "custom_titlebar_ready()" in main_rs and
+        "style_repair" in main_rs and
+        "self.last_window_state == Some((maximized, fullscreen))" in main_rs,
+        "Native material/titlebar appearance is not tracked, repaired and reapplied across windowed/maximized/fullscreen states")
+require("SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE" in windows and
+        "pub fn custom_titlebar_ready()" in windows and
+        "WS_CAPTION" in windows and "WS_SYSMENU" in windows and
+        "WS_MINIMIZEBOX" in windows and "WS_MAXIMIZEBOX" in windows and
+        "ViewportCommand::Decorations(false)" in main_rs and
+        "consume(sc(alt, Key::F4))" in app,
+        "The borderless titlebar does not clear native caption/minmax button styles and verify the custom controls")
+require("consume(sc(none, Key::F11))" in app and "ViewportCommand::Fullscreen(!fullscreen)" in app,
+        "F11 does not toggle fullscreen through the shared native appearance lifecycle")
+require("let margins = if use_legacy_material" in windows and
+        "MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 }" in windows and
+        "modern_backdrop_accepted = is_material" in windows and
+        "&& !fullscreen" not in windows and
+        "Fullscreen" in read("rust/material-engine/src/ui/titlebar.rs") and
+        "let expanded = maximized || fullscreen" in read("rust/material-engine/src/ui/titlebar.rs"),
+        "Modern DWM materials are disabled in fullscreen or custom ribbon hit testing ignores fullscreen state")
+require("native_backdrop_plan_for_window" in material_rs and
+        "fullscreen_keeps_documented_dwm_materials_on_windows_11" in material_rs and
+        "windowed_and_fullscreen_windows_11_use_the_same_backdrop_materials" in material_rs and
+        "windowed_windows_11_keeps_the_public_dwm_materials" in material_rs and
+        "pre_acrylic_windows_10_uses_blur_fallback" in material_rs and
+        "_fullscreen: bool" in material_rs,
+        "Glass/Acrylic fullscreen rendering is downgraded instead of retaining the documented DWM material")
 
 titlebar_rs = read("rust/material-engine/src/ui/titlebar.rs")
 require("painter.rect_filled(r, radius, p.bg)" in titlebar_rs and

@@ -63,6 +63,27 @@ pub fn native_backdrop_plan(
     }
 }
 
+/// Select a backdrop recipe for MyExplorer's top-level window.
+///
+/// The DWM system-backdrop enum applies its material behind the *entire* window
+/// bounds, so the same documented Mica/Desktop Acrylic recipe is valid in
+/// windowed, maximized and borderless-fullscreen states. Do not downgrade a
+/// fullscreen Windows 11 window to the undocumented AccentPolicy path merely
+/// because it has no caption. AccentPolicy remains the fallback when DWM is
+/// unavailable/rejects the request. Windows builds predating Acrylic use blur.
+pub fn native_backdrop_plan_for_window(
+    mode: MaterialMode,
+    build: u32,
+    _fullscreen: bool,
+) -> NativeBackdropPlan {
+    let mut plan = native_backdrop_plan(mode, build >= 22_621);
+    if mode == MaterialMode::Acrylic && build < 17_134 {
+        plan.accent_state = 3; // Blur-behind predates the Acrylic AccentPolicy state.
+        plan.accent_tint_alpha = 0;
+    }
+    plan
+}
+
 /// Keep persisted or programmatic values within the UI's 0..=50% contract.
 pub fn clamp_transparency(percent: u8) -> u8 {
     percent.min(MAX_TRANSPARENCY_PERCENT)
@@ -221,6 +242,41 @@ mod tests {
         assert_eq!(legacy.accent_state, 4);
         assert_eq!(modern.accent_tint_alpha, 38);
         assert_eq!(legacy.accent_tint_alpha, 38);
+    }
+
+    #[test]
+    fn fullscreen_keeps_documented_dwm_materials_on_windows_11() {
+        let glass = native_backdrop_plan_for_window(MaterialMode::Glass, 26_100, true);
+        let acrylic = native_backdrop_plan_for_window(MaterialMode::Acrylic, 26_100, true);
+        assert_eq!(glass.system_backdrop_type, 2); // Mica
+        assert_eq!(acrylic.system_backdrop_type, 3); // Desktop Acrylic
+    }
+
+    #[test]
+    fn windowed_and_fullscreen_windows_11_use_the_same_backdrop_materials() {
+        for mode in [MaterialMode::Glass, MaterialMode::Acrylic] {
+            let windowed = native_backdrop_plan_for_window(mode, 22_621, false);
+            let fullscreen = native_backdrop_plan_for_window(mode, 22_621, true);
+            assert_eq!(windowed.system_backdrop_type, fullscreen.system_backdrop_type);
+        }
+    }
+
+    #[test]
+    fn windowed_windows_11_keeps_the_public_dwm_materials() {
+        let glass = native_backdrop_plan_for_window(MaterialMode::Glass, 22_621, false);
+        let acrylic = native_backdrop_plan_for_window(MaterialMode::Acrylic, 22_621, false);
+        assert_eq!(glass.system_backdrop_type, 2);
+        assert_eq!(acrylic.system_backdrop_type, 3);
+    }
+
+    #[test]
+    fn pre_acrylic_windows_10_uses_blur_fallback() {
+        let plan = native_backdrop_plan_for_window(MaterialMode::Acrylic, 17_150, false);
+        assert_eq!(plan.accent_state, 4);
+        assert_eq!(plan.accent_tint_alpha, 38);
+        let older = native_backdrop_plan_for_window(MaterialMode::Acrylic, 16_299, false);
+        assert_eq!(older.accent_state, 3);
+        assert_eq!(older.accent_tint_alpha, 0);
     }
 
     #[test]

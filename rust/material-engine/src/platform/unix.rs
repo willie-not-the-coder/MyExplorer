@@ -356,7 +356,11 @@ pub fn apply_window_appearance(
     _transparency_percent: u8,
     _corners: crate::settings::CornerStyle,
     _dark: bool,
+    _maximized: bool,
+    _fullscreen: bool,
 ) {}
+
+pub fn custom_titlebar_ready() -> bool { true }
 
 pub fn send_to_bluetooth(_paths: &[PathBuf]) -> Result<(), String> {
     Err("Bluetooth file transfer is only available on Windows".into())

@@ -39,35 +39,40 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
 }
 
 /// Eframe creates this window without decorations and MyExplorer paints its
-/// own caption controls. Reassert the borderless style after DWM backdrop
-/// changes; otherwise some Windows builds can restore the native caption and
-/// draw a second minimize/maximize/close button group.
+/// own caption controls. Reassert the borderless style after DWM backdrop,
+/// transparency and window-state changes; Windows can restore native caption
+/// and system-menu flags, producing a second minimize/maximize/close group.
 fn enforce_custom_titlebar(hwnd: HWND) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, WS_CAPTION,
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_STYLE,
+        WS_CAPTION, WS_SYSMENU, WS_MINIMIZEBOX, WS_MAXIMIZEBOX,
         SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_NOACTIVATE,
     };
+    // Keep WS_THICKFRAME so the custom window remains resizable. Remove the
+    // native caption, system menu and min/max button flags; MyExplorer draws
+    // its own three controls in the tab/ribbon row. The system-menu close path
+    // is replaced by an explicit Alt+F4 handler in the Rust keyboard dispatcher.
+    let remove_native_caption = (
+        WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0
+    ) as isize;
     unsafe {
-        // Use the windows-rs typed GWL_STYLE/WS_CAPTION constants. The raw
-        // integer index does not match windows 0.61's WINDOW_LONG_PTR_INDEX.
         let current = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        let updated = current & !(WS_CAPTION.0 as isize);
+        let updated = current & !remove_native_caption;
         if current != updated {
-            // The windows 0.61 projection follows the native API here: both
-            // GetWindowLongPtrW and SetWindowLongPtrW return isize directly,
-            // not Result<isize>. A zero previous value indicates failure for
-            // this non-zero caption style.
-            let previous = SetWindowLongPtrW(hwnd, GWL_STYLE, updated);
-            if previous == 0 {
-                crate::startup::log("SetWindowLongPtrW returned zero while removing caption style");
-                return;
-            }
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                0, 0, 0, 0,
-                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
+            let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, updated);
+        }
+        // Force a non-client recalculation even when styles are already clear.
+        // winit/DWM can cache caption-button geometry across transparency and
+        // maximize/fullscreen transitions; FRAMECHANGED clears that cache.
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0, 0, 0, 0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        let actual = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        if actual & remove_native_caption != 0 {
+            crate::startup::log("custom titlebar verification failed: native caption/button style bits remain set");
         }
     }
 }
@@ -774,6 +779,22 @@ pub fn set_main_window(hwnd: isize) {
     }
 }
 
+/// True when the current MyExplorer HWND has no native caption/system-menu controls.
+pub fn custom_titlebar_ready() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, GWL_STYLE, WS_CAPTION, WS_SYSMENU, WS_MINIMIZEBOX, WS_MAXIMIZEBOX,
+    };
+    let raw = MAIN_HWND.load(Ordering::Relaxed);
+    if raw == 0 {
+        return false;
+    }
+    let hwnd = HWND(raw as *mut core::ffi::c_void);
+    let forbidden = (
+        WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0
+    ) as isize;
+    unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) & forbidden == 0 }
+}
+
 #[repr(C)]
 struct AccentPolicy {
     accent_state: i32,
@@ -802,6 +823,8 @@ pub fn apply_window_appearance(
     _transparency_percent: u8,
     corners: crate::settings::CornerStyle,
     dark: bool,
+    maximized: bool,
+    fullscreen: bool,
 ) {
     use windows::Win32::Graphics::Dwm::{
         DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
@@ -814,23 +837,53 @@ pub fn apply_window_appearance(
         return;
     }
     let hwnd = HWND(raw as *mut core::ffi::c_void);
+    let build = windows_build_number();
+    let is_material = matches!(
+        material,
+        crate::settings::MaterialMode::Glass | crate::settings::MaterialMode::Acrylic
+    );
+    let plan = crate::material::native_backdrop_plan_for_window(material, build, fullscreen);
     crate::startup::log(format!(
-        "MyExplorer built-in material target: HWND=0x{raw:X}, mode={material:?}"
+        "MyExplorer material apply: HWND=0x{raw:X}, mode={material:?}, build={build}, maximized={maximized}, fullscreen={fullscreen}"
     ));
-    enforce_custom_titlebar(hwnd);
+
     unsafe {
         let use_alpha = material != crate::settings::MaterialMode::Solid;
-        let build = windows_build_number();
         let supports_backdrop = build >= 22_621;
-        // Windows 11 22H2+ has the public DWM system backdrop API. Windows 10
-        // and Windows 11 21H2 use the per-window AccentPolicy compatibility
-        // path below. Do not rely on DwmEnableBlurBehindWindow: Microsoft
-        // documents that it no longer produces blur beginning with Windows 8.
+        let mut modern_backdrop_accepted = false;
 
-        // DWM's negative margins create a full-client "sheet of glass". Reset
-        // the margins in Solid mode so stale alpha composition cannot remain
-        // after the user switches back to an opaque window.
-        let margins = if use_alpha {
+        // Attempt the public DWM system material in every top-level state,
+        // including maximized and borderless fullscreen. The documented DWM
+        // backdrop types cover the entire window bounds; only fall back to the
+        // HWND AccentPolicy recipe when DWM is unavailable or rejects it.
+        if supports_backdrop {
+            let backdrop_type = plan.system_backdrop_type;
+            let result = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                &backdrop_type as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&backdrop_type) as u32,
+            );
+            modern_backdrop_accepted = is_material
+                && backdrop_type != 1
+                && result.is_ok();
+            if modern_backdrop_accepted {
+                crate::startup::log(format!(
+                    "DWM system backdrop accepted: mode={material:?}, type={backdrop_type}, build={build}"
+                ));
+            } else if is_material {
+                crate::startup::log(format!(
+                    "DWM system backdrop not selected/accepted: mode={material:?}, fullscreen={fullscreen}, maximized={maximized}, build={build}; using HWND AccentPolicy fallback"
+                ));
+            }
+        }
+
+        // Full-client frame extension is required for legacy AccentPolicy
+        // materials, but should NOT be layered over modern DWM system
+        // backdrops. Extending the whole modern frame was causing Windows to
+        // revive non-client caption-button rendering and could mask Acrylic.
+        let use_legacy_material = is_material && !modern_backdrop_accepted;
+        let margins = if use_legacy_material {
             MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 }
         } else {
             MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 }
@@ -839,9 +892,9 @@ pub fn apply_window_appearance(
             crate::startup::log(format!("DWM client-frame extension failed: {error}"));
         }
 
-        // Windows 11 24H2 (build 26100) introduced the explicit redirection
-        // bitmap alpha switch. It defaults to false; without it DWM treats the
-        // GL surface as fully opaque even when the app submits alpha pixels.
+        // DWMWA_REDIRECTIONBITMAP_ALPHA exists on Windows 11 24H2+. Enable it
+        // only for translucent modes; the GL surface submits premultiplied
+        // alpha, as required by the DWM contract.
         if supports_redirection_bitmap_alpha() {
             let alpha_enabled = BOOL(if use_alpha { 1 } else { 0 });
             if let Err(error) = DwmSetWindowAttribute(
@@ -862,48 +915,15 @@ pub fn apply_window_appearance(
             std::mem::size_of_val(&dark_value) as u32,
         );
 
-        let plan = crate::material::native_backdrop_plan(material, supports_backdrop);
-        let modern_material = matches!(
-            material,
-            crate::settings::MaterialMode::Glass | crate::settings::MaterialMode::Acrylic
-        ) && supports_backdrop;
-        let mut backdrop_accepted = false;
-
-        // Public DWMWA_SYSTEMBACKDROP_TYPE is supported from Windows 11 22H2.
-        // MAINWINDOW (2) is Mica for Glass; TRANSIENTWINDOW (3) is Desktop
-        // Acrylic. The enum applies the material to the entire HWND bounds.
-        if supports_backdrop {
-            let backdrop_type = plan.system_backdrop_type;
-            backdrop_accepted = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_SYSTEMBACKDROP_TYPE,
-                &backdrop_type as *const _ as *const core::ffi::c_void,
-                std::mem::size_of_val(&backdrop_type) as u32,
-            ).is_ok();
-        }
-
-        // The fallback state is deliberately non-zero in the plan even on
-        // Windows 11 22H2+. If DWM refuses the modern material (for example
-        // for a layered/transparent swapchain window), try the same HWND-scoped
-        // AccentPolicy used on Windows 10 rather than silently disabling blur.
-        let accent_state = if modern_material && backdrop_accepted {
-            crate::startup::log(format!("DWM material backdrop accepted: mode={material:?}, build={build}"));
-            0
-        } else if matches!(material, crate::settings::MaterialMode::Glass | crate::settings::MaterialMode::Acrylic) {
-            crate::startup::log(format!("DWM backdrop unavailable: mode={material:?}, build={build}; falling back to per-window AccentPolicy state {}", plan.accent_state));
-            plan.accent_state
-        } else {
-            plan.accent_state
-        };
-        let tint_alpha = if material == crate::settings::MaterialMode::Acrylic {
+        let accent_state = if use_legacy_material { plan.accent_state } else { 0 };
+        let tint_alpha = if use_legacy_material && material == crate::settings::MaterialMode::Acrylic {
             plan.accent_tint_alpha
         } else {
             0
         };
         let tint_rgb = if dark { 0x202020u32 } else { 0xF3F3F3u32 };
-        // AccentPolicy uses AABBGGRR. The donor ClearBlurBackdrop uses a low
-        // 15% neutral tint/luminosity; keep the same subtle tint for the
-        // Windows 10/11-21H2 Acrylic compatibility fallback.
+        // AccentPolicy uses AABBGGRR; keep the donor's subtle neutral acrylic
+        // tint on supported legacy systems, never the user's accent color.
         let gradient_color = ((tint_alpha as u32) << 24)
             | ((tint_rgb & 0xFF) << 16)
             | (tint_rgb & 0xFF00)
@@ -919,10 +939,11 @@ pub fn apply_window_appearance(
             data: &mut policy as *mut _ as *mut core::ffi::c_void,
             size: std::mem::size_of::<AccentPolicy>(),
         };
-        // SetWindowCompositionAttribute is not exposed as a stable SDK import.
-        // Use it only for legacy/disabled fallback states: setting AccentPolicy
-        // to DISABLED over a modern DWM backdrop can cancel the modern effect.
-        if accent_state != 0 || !modern_material {
+
+        // Explicitly clear stale legacy composition when switching to Solid,
+        // Color or a modern DWM material. For a modern DWM material this reset
+        // is deliberately skipped because AccentPolicy=DISABLED can cancel it.
+        if use_legacy_material || !modern_backdrop_accepted {
             if let Ok(module) = windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR(
                 HSTRING::from("user32.dll").as_ptr(),
             )) {
@@ -935,18 +956,16 @@ pub fn apply_window_appearance(
                     let call: SetWindowCompositionAttributeFn = std::mem::transmute(raw_proc);
                     let accepted = call(hwnd, &mut data) != 0;
                     crate::startup::log(format!(
-                        "legacy AccentPolicy applied to MyExplorer HWND: mode={material:?}, state={accent_state}, accepted={accepted}"
+                        "HWND AccentPolicy result: mode={material:?}, state={accent_state}, accepted={accepted}, fullscreen={fullscreen}"
                     ));
                 } else {
-                    crate::startup::log("legacy AccentPolicy unavailable: SetWindowCompositionAttribute export not found");
+                    crate::startup::log("HWND AccentPolicy unavailable: SetWindowCompositionAttribute export not found");
                 }
             } else {
-                crate::startup::log("legacy AccentPolicy unavailable: user32.dll handle not found");
+                crate::startup::log("HWND AccentPolicy unavailable: user32.dll handle not found");
             }
         }
 
-        // Surface opacity is applied by the Rust palette engine to every UI
-        // surface; the native window backdrop provides the underlying material.
         let pref = match corners {
             crate::settings::CornerStyle::Default => DWMWCP_DEFAULT,
             crate::settings::CornerStyle::Rounded => DWMWCP_ROUND,
@@ -959,8 +978,10 @@ pub fn apply_window_appearance(
             std::mem::size_of_val(&pref) as u32,
         );
     }
-    // Some DWM backdrop changes refresh non-client style; retain only the
-    // custom controls painted by ui::titlebar and avoid duplicate system buttons.
+
+    // winit may change non-client styles while toggling swapchain transparency;
+    // fullscreen/maximize transitions can also invalidate DWM's frame cache.
+    // Reassert the custom client-drawn titlebar after every native material pass.
     enforce_custom_titlebar(hwnd);
 }
 
