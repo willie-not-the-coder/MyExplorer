@@ -661,6 +661,11 @@ require("use super::{capture_file_paste_events, is_file_paste_shortcut, is_initi
         "modified_paste_is_not_captured_or_removed" in main_rs and
         "text_editor_focus_leaves_file_paste_events_for_text_editing" in main_rs,
         "File-paste event pipeline lacks runtime-path regression tests")
+require("let consume_paste_event = has_file_keydown || (has_paste_event && !has_v_keydown);" in main_rs and
+        "if consume_paste_event && matches!(event, egui::Event::Paste(_))" in main_rs and
+        "keydown_and_paste_event_are_coalesced_into_one_request" in main_rs and
+        "repeated_keydown_and_paste_event_are_consumed_without_second_transfer" in main_rs,
+        "File Ctrl+V keydown plus synthesized Paste events are not both consumed/coalesced")
 require("let wants_legacy_blur = material == crate::settings::MaterialMode::Glass" in windows and
         "!supports_backdrop && !supports_legacy_mica" in windows,
         "Legacy blur-behind is stacked beneath a modern Windows 11 system backdrop")

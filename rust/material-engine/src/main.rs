@@ -108,14 +108,18 @@ fn capture_file_paste_events(
     let has_initial_file_keydown = events.iter().any(|event| is_initial_file_paste_shortcut(event, true));
     let has_paste_event = events.iter().any(|event| matches!(event, egui::Event::Paste(_)));
 
-    // A platform may provide a Paste event without a corresponding V keydown.
-    // Do not let a modified (e.g. Ctrl+Shift+V) keydown turn that into a normal
-    // file paste request.
+    // Some platform integrations emit both the physical Ctrl/Command+V key
+    // event and a synthesized egui Paste event for the same gesture. Once a
+    // file-paste keydown is present, the Paste event is a duplicate and must be
+    // consumed as well; otherwise it can leak into a TextEdit after the file
+    // transfer has already been queued. A Paste-only event is also consumed.
+    // Modified V shortcuts (Ctrl+Shift+V, Alt+V) are deliberately preserved.
+    let consume_paste_event = has_file_keydown || (has_paste_event && !has_v_keydown);
     events.retain(|event| {
         if is_file_paste_shortcut(event, true) {
             return false; // swallow both the initial press and auto-repeat
         }
-        if !has_v_keydown && matches!(event, egui::Event::Paste(_)) {
+        if consume_paste_event && matches!(event, egui::Event::Paste(_)) {
             return false;
         }
         true
@@ -186,6 +190,16 @@ mod file_paste_shortcut_tests {
             Event::Paste("ignored path text".into()),
         ];
         assert!(capture_file_paste_events(&mut events, true, false));
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn repeated_keydown_and_paste_event_are_consumed_without_second_transfer() {
+        let mut events = vec![
+            ctrl_v(Modifiers::COMMAND, true),
+            Event::Paste("duplicate synthesized paste".into()),
+        ];
+        assert!(!capture_file_paste_events(&mut events, true, false));
         assert!(events.is_empty());
     }
 

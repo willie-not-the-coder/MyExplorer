@@ -75,3 +75,8 @@ This working tree includes the resumed Patch13-to-Patch14 changes. See `PATCH14-
 ## Patch15 — reliable file paste and app-owned materials
 
 Patch15 captures CF_HDROP Ctrl+V at the eframe raw-input boundary, keeps a one-shot pending request, and dispatches it after the current frame has refreshed text-editor focus. The initial keydown starts exactly one transfer; key repeats are swallowed; a paste-only platform event is supported; modified shortcuts and text-editor input are preserved. The Explorer-specific COM DLL and registration scripts have been removed. The built-in material path remains in MyExplorer's Rust palette and its own HWND-based DWM bridge. See `PATCH15-CHANGELOG.md` and `PATCH15-VERIFICATION.md`.
+
+
+## Patch16 — file Ctrl+V event coalescing fix
+
+Patch16 consumes both the plain file Ctrl/Command+V keydown and its paired egui Paste event, preventing a synthesized text Paste from leaking through after the filesystem paste is queued. Paste-only input and repeated-key suppression remain covered; modified shortcuts and text-editor handling are preserved. See `PATCH16-CHANGELOG.md` and `PATCH16-VERIFICATION.md`.
