@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::core::{s, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, POINT};
+use windows::Win32::Foundation::{BOOL, HANDLE, HGLOBAL, HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BI_RGB, BITMAP, BITMAPINFO,
-    BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
+    BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP, HGDIOBJ, HRGN,
 };
 use windows::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
@@ -219,12 +219,23 @@ pub fn spawn_new_window(path: Option<&Path>) {
 // Clipboard (CF_HDROP + "Preferred DropEffect"), interoperable with Explorer.
 
 fn open_clipboard_retry() -> bool {
+    // OpenClipboard(NULL) is valid for reads, but it is not valid for our
+    // EmptyClipboard + SetClipboardData write sequence: Windows assigns a NULL
+    // clipboard owner and SetClipboardData then fails. Always associate writes
+    // and reads with MyExplorer's actual top-level HWND.
+    let raw = MAIN_HWND.load(Ordering::Relaxed);
+    if raw == 0 {
+        crate::startup::log("clipboard open refused: MyExplorer HWND is not initialized");
+        return false;
+    }
+    let owner = HWND(raw as *mut core::ffi::c_void);
     for _ in 0..10 {
-        if unsafe { OpenClipboard(None::<HWND>) }.is_ok() {
+        if unsafe { OpenClipboard(Some(owner)) }.is_ok() {
             return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    crate::startup::log("clipboard open failed after 10 retries");
     false
 }
 
@@ -238,7 +249,7 @@ pub fn set_clipboard_files(paths: &[PathBuf], cut: bool) -> bool {
             let _ = CloseClipboard();
             return ok;
         }
-        let ok = (|| -> windows::core::Result<()> {
+        let result = (|| -> windows::core::Result<()> {
             EmptyClipboard()?;
             let mut list: Vec<u16> = Vec::new();
             for p in paths {
@@ -278,10 +289,18 @@ pub fn set_clipboard_files(paths: &[PathBuf], cut: bool) -> bool {
                 SetClipboardData(fmt, Some(HANDLE(h2.0)))?;
             }
             Ok(())
-        })()
-        .is_ok();
+        })();
         let _ = CloseClipboard();
-        ok
+        match result {
+            Ok(()) => {
+                crate::startup::log(format!("CF_HDROP clipboard write succeeded: {} path(s), cut={cut}", paths.len()));
+                true
+            }
+            Err(error) => {
+                crate::startup::log(format!("CF_HDROP clipboard write failed: {error}"));
+                false
+            }
+        }
     }
 }
 
@@ -630,23 +649,60 @@ struct WindowCompositionAttributeData {
     size: usize,
 }
 
-/// Applies the blur-engine's Solid/Glass/Acrylic modes to MyExplorer's own
-/// window. It intentionally does not register or inject the imported Explorer
-/// COM DLL into the stock Windows shell.
+/// Applies the Rust material engine to the complete MyExplorer HWND.
+/// This affects only MAIN_HWND; it does not register or inject any COM DLL into the stock Windows shell.
+/// Explorer-specific DLL scripts remain reference-only.
+/// Glass maps to the DWM Mica base backdrop on Windows 11 22H2+ (legacy
+/// blur-behind otherwise); Acrylic maps to Desktop Acrylic with legacy
+/// AccentPolicy fallback. Color remains an accent-tinted translucent palette.
+/// Per-surface opacity/tint is applied separately by `material::apply_palette`.
 pub fn apply_window_appearance(
     material: crate::settings::MaterialMode,
-    transparency_percent: u8,
+    _transparency_percent: u8,
     corners: crate::settings::CornerStyle,
     dark: bool,
 ) {
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DwmEnableBlurBehindWindow, DwmSetWindowAttribute, DWM_BLURBEHIND, DWM_BB_ENABLE,
+        DWMWINDOWATTRIBUTE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
     };
     let raw = MAIN_HWND.load(Ordering::Relaxed);
-    if raw == 0 { return; }
+    if raw == 0 {
+        return;
+    }
     let hwnd = HWND(raw as *mut core::ffi::c_void);
     unsafe {
+        let use_alpha = material != crate::settings::MaterialMode::Solid;
+
+        // DwmEnableBlurBehindWindow makes DWM honor the window's per-pixel
+        // alpha on Windows versions before the newer redirection-bitmap flag.
+        // Windows 8+ no longer renders the old Aero blur, but Microsoft still
+        // documents this call as the compatibility path for alpha composition.
+        let mut blur = DWM_BLURBEHIND::default();
+        blur.dwFlags = DWM_BB_ENABLE;
+        blur.fEnable = BOOL(if use_alpha { 1 } else { 0 });
+        blur.hRgnBlur = HRGN::default();
+        blur.fTransitionOnMaximized = BOOL(0);
+        if let Err(error) = DwmEnableBlurBehindWindow(hwnd, &blur) {
+            crate::startup::log(format!("DWM blur-behind alpha registration failed: {error}"));
+        }
+
+        // Windows 11 24H2 (build 26100) introduced the explicit redirection
+        // bitmap alpha switch. It defaults to false; without it DWM treats the
+        // GL surface as fully opaque even when the app submits alpha pixels.
+        if supports_redirection_bitmap_alpha() {
+            let alpha_enabled = BOOL(if use_alpha { 1 } else { 0 });
+            if let Err(error) = DwmSetWindowAttribute(
+                hwnd,
+                DWMWINDOWATTRIBUTE(39), // DWMWA_REDIRECTIONBITMAP_ALPHA
+                &alpha_enabled as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&alpha_enabled) as u32,
+            ) {
+                crate::startup::log(format!("DWM redirection bitmap alpha setting failed: {error}"));
+            }
+        }
+
         let dark_value: i32 = if dark { 1 } else { 0 };
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -655,10 +711,9 @@ pub fn apply_window_appearance(
             std::mem::size_of_val(&dark_value) as u32,
         );
 
-        // DWMSBT_NONE=1; DWMSBT_TRANSIENTWINDOW=3 (Desktop Acrylic).
-        // Glass uses the full-client blur-behind AccentPolicy instead of
-        // DWMSBT_MAINWINDOW, because MAINWINDOW is opaque Mica.
-        let backdrop_type: i32 = if material == crate::settings::MaterialMode::Acrylic { 3 } else { 1 };
+        let supports_system_backdrop = supports_system_backdrop();
+        let plan = crate::material::native_backdrop_plan(material, supports_system_backdrop);
+        let backdrop_type = plan.system_backdrop_type;
         let backdrop_result = DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
@@ -666,25 +721,36 @@ pub fn apply_window_appearance(
             std::mem::size_of_val(&backdrop_type) as u32,
         );
 
-        let transparency = crate::material::clamp_transparency(transparency_percent) as u32;
-        let alpha = (((100 - transparency) * 255 + 50) / 100).clamp(128, 255);
-        let rgb = if dark { 0x000000u32 } else { 0xFFFFFFu32 };
-        let (state, effective_alpha) = match material {
-            crate::settings::MaterialMode::Solid => (0, 0),
-            crate::settings::MaterialMode::Color => (1, alpha),
-            crate::settings::MaterialMode::Glass => (3, alpha),
-            crate::settings::MaterialMode::Acrylic if backdrop_result.is_ok() => (0, 0),
-            crate::settings::MaterialMode::Acrylic => (4, alpha),
+        // DWMSBT_MAINWINDOW is Mica; DWMSBT_TRANSIENTWINDOW is Desktop Acrylic.
+        // If DWM rejects the backdrop (or the OS is older), use AccentPolicy's
+        // blur-behind/acrylic compatibility path from the same material plan.
+        let modern_material = matches!(
+            material,
+            crate::settings::MaterialMode::Glass | crate::settings::MaterialMode::Acrylic
+        ) && plan.system_backdrop_type != 1;
+        let accent_state = if modern_material && backdrop_result.is_ok() {
+            crate::startup::log(format!("DWM material backdrop accepted: mode={material:?}, type={backdrop_type}"));
+            0
+        } else {
+            crate::startup::log(format!("DWM material backdrop unavailable: mode={material:?}; using AccentPolicy state {}", plan.accent_state));
+            plan.accent_state
         };
-        // COLORREF in AccentPolicy is stored as AABBGGRR.
-        let color = (effective_alpha << 24)
-            | ((rgb & 0xFF) << 16)
-            | (rgb & 0xFF00)
-            | ((rgb >> 16) & 0xFF);
+        let tint_alpha = if material == crate::settings::MaterialMode::Acrylic {
+            plan.accent_tint_alpha
+        } else {
+            0
+        };
+        let tint_rgb = if dark { 0x202020u32 } else { 0xF3F3F3u32 };
+        // AccentPolicy uses AABBGGRR. Glass's tint is transparent; Acrylic's
+        // 15% tint mirrors ClearBlurBackdrop in the supplied WinUI reference.
+        let gradient_color = ((tint_alpha as u32) << 24)
+            | ((tint_rgb & 0xFF) << 16)
+            | (tint_rgb & 0xFF00)
+            | ((tint_rgb >> 16) & 0xFF);
         let mut policy = AccentPolicy {
-            accent_state: state,
-            accent_flags: if state == 0 { 0 } else { 2 },
-            gradient_color: color,
+            accent_state,
+            accent_flags: if accent_state == 0 { 0 } else { 2 },
+            gradient_color,
             animation_id: 0,
         };
         let mut data = WindowCompositionAttributeData {
@@ -692,20 +758,23 @@ pub fn apply_window_appearance(
             data: &mut policy as *mut _ as *mut core::ffi::c_void,
             size: std::mem::size_of::<AccentPolicy>(),
         };
-        // This user32 entry point has no stable import-library entry; resolve it dynamically.
+        // SetWindowCompositionAttribute is not exposed as a stable SDK import.
         if let Ok(module) = windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR(
             HSTRING::from("user32.dll").as_ptr(),
         )) {
-            if let Some(raw) = windows::Win32::System::LibraryLoader::GetProcAddress(
+            if let Some(raw_proc) = windows::Win32::System::LibraryLoader::GetProcAddress(
                 module,
                 s!("SetWindowCompositionAttribute"),
             ) {
                 type SetWindowCompositionAttributeFn =
                     unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> i32;
-                let call: SetWindowCompositionAttributeFn = std::mem::transmute(raw);
+                let call: SetWindowCompositionAttributeFn = std::mem::transmute(raw_proc);
                 let _ = call(hwnd, &mut data);
             }
         }
+
+        // Surface opacity is applied by the Rust palette engine to every UI
+        // surface; the native window backdrop provides the underlying material.
         let pref = match corners {
             crate::settings::CornerStyle::Default => DWMWCP_DEFAULT,
             crate::settings::CornerStyle::Rounded => DWMWCP_ROUND,
@@ -718,6 +787,37 @@ pub fn apply_window_appearance(
             std::mem::size_of_val(&pref) as u32,
         );
     }
+}
+
+/// DWMWA_SYSTEMBACKDROP_TYPE was introduced in Windows 11 22H2 (build 22621).
+/// Value 2 is Mica; value 3 is Desktop Acrylic per Microsoft's DWM enum.
+pub fn supports_system_backdrop() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+        reg_get_sz(
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+            Some("CurrentBuildNumber"),
+        )
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .is_some_and(|build| build >= 22_621)
+    })
+}
+
+/// DWMWA_REDIRECTIONBITMAP_ALPHA is available starting with Windows 11 build 26100.
+pub fn supports_redirection_bitmap_alpha() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+        reg_get_sz(
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+            Some("CurrentBuildNumber"),
+        )
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .is_some_and(|build| build >= 26_100)
+    })
 }
 
 pub fn send_to_bluetooth(_paths: &[PathBuf]) -> Result<(), String> {

@@ -12,6 +12,56 @@ use egui::Color32;
 
 pub const MAX_TRANSPARENCY_PERCENT: u8 = 50;
 
+/// Native Windows backdrop recipe. The uploaded WinUI engine uses Mica and
+/// Desktop Acrylic system backdrops plus a low-tint DesktopAcrylicController
+/// for its clear-blur look. MyExplorer is an egui/Win32 HWND, so it uses the
+/// equivalent DWM system-backdrop attribute when available and AccentPolicy
+/// only as the legacy fallback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeBackdropPlan {
+    /// DWM_SYSTEMBACKDROP_TYPE: NONE=1, MAINWINDOW/Mica=2, TRANSIENTWINDOW/Desktop Acrylic=3.
+    pub system_backdrop_type: i32,
+    /// WCA_ACCENT_POLICY state: disabled=0, blur-behind=3, acrylic=4.
+    pub accent_state: i32,
+    /// AABBGGRR tint alpha used only by the legacy acrylic fallback.
+    pub accent_tint_alpha: u8,
+}
+
+pub fn native_backdrop_plan(
+    mode: MaterialMode,
+    system_backdrop_supported: bool,
+) -> NativeBackdropPlan {
+    match mode {
+        MaterialMode::Solid | MaterialMode::Color => NativeBackdropPlan {
+            system_backdrop_type: 1,
+            accent_state: 0,
+            accent_tint_alpha: 0,
+        },
+        MaterialMode::Glass if system_backdrop_supported => NativeBackdropPlan {
+            // The donor's clear-blur material is closest to a Mica base
+            // backdrop on current Windows 11; use legacy blur-behind elsewhere.
+            system_backdrop_type: 2,
+            accent_state: 0,
+            accent_tint_alpha: 0,
+        },
+        MaterialMode::Glass => NativeBackdropPlan {
+            system_backdrop_type: 1,
+            accent_state: 3,
+            accent_tint_alpha: 0,
+        },
+        MaterialMode::Acrylic if system_backdrop_supported => NativeBackdropPlan {
+            system_backdrop_type: 3,
+            accent_state: 0,
+            accent_tint_alpha: 38, // 15%, matching the uploaded engine's clear-blur tint.
+        },
+        MaterialMode::Acrylic => NativeBackdropPlan {
+            system_backdrop_type: 1,
+            accent_state: 4,
+            accent_tint_alpha: 38,
+        },
+    }
+}
+
 /// Keep persisted or programmatic values within the UI's 0..=50% contract.
 pub fn clamp_transparency(percent: u8) -> u8 {
     percent.min(MAX_TRANSPARENCY_PERCENT)
@@ -86,5 +136,38 @@ mod tests {
     #[test]
     fn zero_transparency_keeps_surfaces_opaque() {
         assert_eq!(surface_alpha(MaterialMode::Color, 0), 255);
+    }
+
+    #[test]
+    fn solid_and_color_do_not_enable_a_system_backdrop() {
+        let solid = native_backdrop_plan(MaterialMode::Solid, true);
+        let color = native_backdrop_plan(MaterialMode::Color, true);
+        assert_eq!(solid.system_backdrop_type, 1);
+        assert_eq!(solid.accent_state, 0);
+        assert_eq!(color.system_backdrop_type, 1);
+        assert_eq!(color.accent_state, 0);
+    }
+
+    #[test]
+    fn glass_uses_mica_with_legacy_blur_behind_fallback() {
+        let modern = native_backdrop_plan(MaterialMode::Glass, true);
+        let legacy = native_backdrop_plan(MaterialMode::Glass, false);
+        assert_eq!(modern.system_backdrop_type, 2);
+        assert_eq!(modern.accent_state, 0);
+        assert_eq!(legacy.system_backdrop_type, 1);
+        assert_eq!(legacy.accent_state, 3);
+        assert_eq!(modern.accent_tint_alpha, 0);
+        assert_eq!(legacy.accent_tint_alpha, 0);
+    }
+
+    #[test]
+    fn acrylic_uses_dwm_then_legacy_accent_fallback() {
+        let modern = native_backdrop_plan(MaterialMode::Acrylic, true);
+        let legacy = native_backdrop_plan(MaterialMode::Acrylic, false);
+        assert_eq!(modern.system_backdrop_type, 3);
+        assert_eq!(modern.accent_state, 0);
+        assert_eq!(legacy.system_backdrop_type, 1);
+        assert_eq!(legacy.accent_state, 4);
+        assert_eq!(legacy.accent_tint_alpha, 38);
     }
 }

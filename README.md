@@ -59,3 +59,8 @@ Patch11 improves current-frame shortcut focus handling and file clipboard paste,
 ## Patch13 drag, clipboard and transparency engine
 
 Patch13 adapts the supplied donor's persistent drag lifecycle and Shell-native `IDataObject`/`SHDoDragDrop` drag-out to MyExplorer's own Rust modules, repairs file Ctrl+V dispatch, adds the drag hand symbol, introduces Solid/Color/Glass/Acrylic material modes with a maximum 50% manual transparency setting, and reduces title/address/command chrome heights by 10%. See `PATCH13-CHANGELOG.md` and `PATCH13-VERIFICATION.md`. Windows compilation and shell/DWM runtime validation are still required.
+
+
+## Patch14
+
+Patch14 restores the Patch13 ribbon/titlebar visuals, corrects native CF_HDROP clipboard ownership and file Ctrl+V routing, and adapts the uploaded WinUI material reference into MyExplorer's Rust/Win32 DWM material engine. See `PATCH14-CHANGELOG.md` and `PATCH14-VERIFICATION.md` for details and Windows testing requirements.

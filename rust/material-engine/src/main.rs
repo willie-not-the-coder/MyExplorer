@@ -41,11 +41,79 @@ struct Shell {
     last_geometry: Option<([f32; 2], bool)>,
     window_handle_set: bool,
     last_appearance: Option<(settings::MaterialMode, u8, settings::CornerStyle, bool)>,
+    /// File Ctrl+V is queued from raw input and dispatched only after the UI
+    /// has recomputed this frame's text-field focus state.
+    pending_file_paste: bool,
 }
 
 fn persisted_window_size(inner_rect: Option<egui::Rect>, zoom_factor: f32) -> Option<[f32; 2]> {
     // Viewport dimensions follow egui's zoom; the native window builder does not.
     inner_rect.map(|rect| [rect.width() * zoom_factor, rect.height() * zoom_factor])
+}
+
+/// A real file clipboard uses CF_HDROP, not a text Event::Paste. Detect the
+/// physical logical shortcut so the UI can route it after current-frame focus.
+fn is_file_paste_shortcut(event: &egui::Event, has_file_clipboard: bool) -> bool {
+    has_file_clipboard
+        && matches!(
+            event,
+            egui::Event::Key {
+                key: egui::Key::V,
+                pressed: true,
+                modifiers,
+                ..
+            } if (modifiers.command || modifiers.ctrl || modifiers.mac_cmd)
+                && !modifiers.alt
+                && !modifiers.shift
+        )
+}
+
+#[cfg(test)]
+mod file_paste_shortcut_tests {
+    use super::is_file_paste_shortcut;
+    use egui::{Event, Key, Modifiers};
+
+    fn ctrl_v(modifiers: Modifiers, repeat: bool) -> Event {
+        Event::Key {
+            key: Key::V,
+            physical_key: Some(Key::V),
+            pressed: true,
+            repeat,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn captures_windows_control_v_for_file_clipboard() {
+        let control = Modifiers { ctrl: true, command: true, ..Modifiers::default() };
+        assert!(is_file_paste_shortcut(&ctrl_v(control, false), true));
+    }
+
+    #[test]
+    fn captures_windows_control_v_even_without_egui_command_alias() {
+        let control_only = Modifiers { ctrl: true, command: false, ..Modifiers::default() };
+        assert!(is_file_paste_shortcut(&ctrl_v(control_only, false), true));
+    }
+
+    #[test]
+    fn captures_mac_command_v_for_file_clipboard() {
+        let command_only = Modifiers { mac_cmd: true, ..Modifiers::default() };
+        assert!(is_file_paste_shortcut(&ctrl_v(command_only, false), true));
+    }
+
+    #[test]
+    fn does_not_capture_text_only_clipboard() {
+        assert!(!is_file_paste_shortcut(&ctrl_v(Modifiers::COMMAND, false), false));
+    }
+
+    #[test]
+    fn ignores_modified_paste_but_swallows_repeats_without_requeueing() {
+        let control_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        assert!(!is_file_paste_shortcut(&ctrl_v(control_shift, false), true));
+        // Repeated keydown events are also captured so they cannot leak to
+        // App::handle_keys and trigger duplicate paste operations.
+        assert!(is_file_paste_shortcut(&ctrl_v(Modifiers::COMMAND, true), true));
+    }
 }
 
 impl eframe::App for Shell {
@@ -98,13 +166,30 @@ impl eframe::App for Shell {
         ui::titlebar::resize_handles(&ctx);
 
         // Paint controls before dispatching shortcuts so egui's focus state
-        // reflects clicks in this frame. This prevents a stale TextEdit focus
+        // reflects clicks in this frame. This prevents stale TextEdit focus
         // from swallowing file operations such as Ctrl+V or Ctrl+Z.
         app.text_input_focused = false;
         ui::root(app, ui);
         app.advance_file_drag(&ctx);
         if first_frame { startup::log("first frame: root explorer UI painted"); }
         app.handle_keys(&ctx);
+        if std::mem::take(&mut self.pending_file_paste) {
+            // CF_HDROP is a file operation, not a text paste. When it is present,
+            // file paste takes precedence over stale TextEdit focus and is sent
+            // once to the active filesystem location. The raw Ctrl+V key and
+            // generated Paste event were consumed in raw_input_hook.
+            let can_paste = app.dialog.is_none()
+                && app.conflict.is_none()
+                && app.palette.is_none()
+                && app.tab().loc.target_dir().is_some();
+            if can_paste {
+                app.cmds.retain(|command| !matches!(command, app::Cmd::Paste));
+                startup::log("Ctrl+V: queueing exactly one CF_HDROP file paste");
+                app.cmds.push(app::Cmd::Paste);
+            } else {
+                startup::log("Ctrl+V: file paste suppressed by modal UI or non-filesystem location");
+            }
+        }
         app.run_cmds(&ctx);
         // Invoke the native menu only after MyExplorer's popup was dismissed
         // and the current frame has closed it.
@@ -179,9 +264,9 @@ impl eframe::App for Shell {
         db::flush();
     }
 
-    /// Clipboard shortcuts are delivered as plain key events (so Ctrl+V works
-    /// even when the clipboard holds files, not text). Text fields still get
-    /// Copy / Cut / Paste: we translate the keys for them here.
+    /// Route file clipboard paste independently from egui's text clipboard path.
+    /// CF_HDROP does not reliably produce an egui Event::Paste, and text focus
+    /// must not swallow a file paste into the current directory.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // The native drag swallowed the mouse-up: tell egui the button is released.
         if RELEASE_AFTER_DRAG.swap(false, std::sync::atomic::Ordering::Relaxed) {
@@ -193,56 +278,60 @@ impl eframe::App for Shell {
                 modifiers: egui::Modifiers::default(),
             });
         }
-        // File paste is a filesystem command, not a text-edit event. Route it
-        // before egui's clipboard translation whenever MyExplorer does not
-        // own a text field and CF_HDROP (or the in-process fallback) is set.
-        // This avoids egui consuming Ctrl+V as Event::Paste on a stale focus
-        // owner before App::handle_keys can dispatch Cmd::Paste.
-        let file_paste_index = raw.events.iter().position(|event| matches!(
-            event,
-            egui::Event::Key {
-                key: egui::Key::V,
-                pressed: true,
-                modifiers,
-                ..
-            } if (modifiers.command || modifiers.ctrl) && !modifiers.alt && !modifiers.shift
-        ));
-        if !self.app.text_input_focused
-            && (self.app.clip.is_some() || platform::clipboard_has_files())
-        {
-            if let Some(index) = file_paste_index {
-                raw.events.remove(index);
-                self.app.cmds.push(app::Cmd::Paste);
-            }
-        }
 
-        if !ctx.egui_wants_keyboard_input() {
-            return;
-        }
+        let wants_text_input = ctx.egui_wants_keyboard_input();
+        let has_file_clipboard = self.app.has_current_file_clipboard();
         let events = std::mem::take(&mut raw.events);
+        let incoming_has_text_paste = events.iter().any(|event| matches!(event, egui::Event::Paste(_)));
         for ev in events {
+            if let egui::Event::Key { key: egui::Key::V, pressed: true, repeat: false, modifiers, .. } = &ev {
+                if modifiers.ctrl || modifiers.command || modifiers.mac_cmd {
+                    startup::log(format!(
+                        "Ctrl+V native key observed: ctrl={} command={} mac_cmd={} CF_HDROP_or_local_files={} text_focus_before_frame={}",
+                        modifiers.ctrl, modifiers.command, modifiers.mac_cmd,
+                        has_file_clipboard, wants_text_input
+                    ));
+                }
+            }
+            if is_file_paste_shortcut(&ev, has_file_clipboard) {
+                // Capture only the initial keydown. Consume repeats too, so the
+                // same held key cannot leak back through App::handle_keys.
+                if matches!(&ev, egui::Event::Key { repeat: false, .. }) {
+                    self.pending_file_paste = true;
+                }
+                continue;
+            }
+            if has_file_clipboard && matches!(&ev, egui::Event::Paste(_)) {
+                // Some integrations synthesize text Paste alongside Ctrl+V.
+                // The clipboard contains files, so avoid a second/incorrect text paste.
+                continue;
+            }
+
             match &ev {
-                egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if modifiers.command && !modifiers.alt && !modifiers.shift => match key {
-                    egui::Key::C => raw.events.push(egui::Event::Copy),
-                    egui::Key::X => raw.events.push(egui::Event::Cut),
-                    egui::Key::V => {
-                        match arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()) {
-                            Some(text) if !text.is_empty() => {
-                                raw.events.push(egui::Event::Paste(text.replace("\r\n", "\n")));
+                egui::Event::Key { key, pressed: true, modifiers, .. }
+                    if wants_text_input
+                        && modifiers.matches_logically(egui::Modifiers::COMMAND)
+                        && !modifiers.alt
+                        && !modifiers.shift =>
+                {
+                    match key {
+                        egui::Key::C => raw.events.push(egui::Event::Copy),
+                        egui::Key::X => raw.events.push(egui::Event::Cut),
+                        egui::Key::V => {
+                            let text = arboard::Clipboard::new()
+                                .ok()
+                                .and_then(|mut clipboard| clipboard.get_text().ok())
+                                .filter(|text| !text.is_empty())
+                                .map(|text| text.replace("\r\n", "\n"));
+                            if let Some(text) = text.filter(|_| !incoming_has_text_paste) {
+                                raw.events.push(egui::Event::Paste(text));
+                            } else {
+                                raw.events.push(ev);
                             }
-                            // A file clipboard often has CF_HDROP but no text
-                            // representation. Preserve the key so Explorer's
-                            // Ctrl+V handler can paste the selected files.
-                            _ => raw.events.push(ev),
                         }
+                        _ => raw.events.push(ev),
                     }
-                    _ => raw.events.push(ev),
-                },
+                }
                 _ => raw.events.push(ev),
             }
         }
@@ -443,6 +532,7 @@ fn main() -> eframe::Result {
                 last_geometry: None,
                 window_handle_set: false,
                 last_appearance: None,
+                pending_file_paste: false,
             }))
         }),
     );

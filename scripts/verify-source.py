@@ -139,8 +139,8 @@ require("FontInsert::new" not in fonts and "InsertFontFamily" not in fonts,
         "Newer FontInsert API remains in the egui 0.36.2 font loader")
 require("FontDefinitions" in fonts and "defs.font_data.insert" in fonts and "ctx.set_fonts(defs)" in fonts,
         "Fallback fonts are not installed through egui 0.36 FontDefinitions")
-require("windows::Win32::Foundation::{BOOL" not in windows and "-> i32;" in windows,
-        "Legacy Foundation::BOOL import remains in the SetWindowCompositionAttribute ABI")
+require("*mut WindowCompositionAttributeData) -> i32" in windows,
+        "SetWindowCompositionAttribute ABI is not declared with the Win32 BOOL-compatible return type")
 require("Error::from_thread()" not in windows and "Error::from_win32()" in windows,
         "Unsupported windows-core Error::from_thread call remains")
 require("clipboard_shortcuts:" not in read("rust/material-engine/src/main.rs"),
@@ -495,15 +495,18 @@ require('t("Copy path")' in toolbar and 't("Paste path")' in toolbar and
 require("0x8007_04C7" in windows and "0x8000_4004" in windows and
         "then_some(HWND(raw as *mut core::ffi::c_void))" in windows,
         "Open With cancellation is not treated as a normal dismissal or lacks an owner HWND")
-require("consume(sc(ctrl, Key::C))" in app and "consume(sc(ctrl, Key::X))" in app and
+require("actual.matches_logically(expected)" in app and
+        "consume(sc(ctrl, Key::C))" in app and "consume(sc(ctrl, Key::X))" in app and
         "consume(sc(ctrl, Key::V))" in app and "consume(sc(ctrl, Key::Z))" in app and
         "consume(sc(ctrl, Key::T))" in app and "consume(sc(ctrl, Key::N))" in app and
         "consume(sc(ctrl, Key::F))" in app and "consume(sc(alt, Key::ArrowLeft))" in app and
         "memory.surrender_focus(focused)" in content,
         "Core file, undo, tab, window, search and navigation shortcuts are not routed from the file view")
-require("raw.events.push(ev)" in main_rs and "CF_HDROP" in main_rs and
-        "Some(text) if !text.is_empty()" in main_rs,
-        "Ctrl+V raw input hook drops the native file clipboard event when no Unicode text is available")
+require("is_file_paste_shortcut(&ev, has_file_clipboard)" in main_rs and
+        "self.pending_file_paste = true" in main_rs and
+        "has_current_file_clipboard" in main_rs and
+        "queueing exactly one CF_HDROP file paste" in main_rs,
+        "Ctrl+V raw input hook does not deterministically route file clipboard paste")
 ui_frame = main_rs[main_rs.index("ui::root(app, ui);"):main_rs.index("ui::dialogs::show(app, &ctx);")]
 require(ui_frame.index("ui::root(app, ui);") < ui_frame.index("app.handle_keys(&ctx);") < ui_frame.index("app.run_cmds(&ctx);"),
         "Shortcut dispatch still runs before current-frame focus changes are processed")
@@ -601,11 +604,12 @@ require("clipboard_sequence_matches(clip.sequence, current_sequence)" in app and
         "CF_HDROP clipboard write failed; keeping an in-process fallback" in app and
         "external_clipboard_replacement_invalidates_cached_file_paths" in app,
         "Ctrl+V does not arbitrate local and external file clipboards or test stale-cache invalidation")
-require("let file_paste_index = raw.events.iter().position" in main_rs and
-        "platform::clipboard_has_files()" in main_rs and
-        "self.app.cmds.push(app::Cmd::Paste)" in main_rs and
-        main_rs.index("let file_paste_index = raw.events.iter().position") < main_rs.index("if !ctx.egui_wants_keyboard_input()"),
-        "Ctrl+V file clipboard is not queued directly before egui text-input translation")
+require("is_file_paste_shortcut(&ev, has_file_clipboard)" in main_rs and
+        "continue;" in main_rs and
+        "self.pending_file_paste = true" in main_rs and
+        "app.cmds.push(app::Cmd::Paste)" in main_rs and
+        main_rs.index("ui::root(app, ui);") < main_rs.index("app.handle_keys(&ctx);") < main_rs.index("queueing exactly one CF_HDROP file paste"),
+        "Ctrl+V file clipboard is not consumed before egui and queued once after UI focus refresh")
 require("let down = egui_down || (crate::platform::has_native_drag() && crate::platform::primary_button_down())" in app,
         "External drag promotion still depends only on egui pointer state after WM_MOUSELEAVE")
 require("&format!(\"{} (Alt+P)\", t(\"Preview pane\"))" in toolbar and
@@ -626,6 +630,35 @@ require("MaterialMode::Solid" in material_rs and "MaterialMode::Color" in materi
         "MaterialMode::Glass" in material_rs and "MaterialMode::Acrylic" in material_rs and
         "MAX_TRANSPARENCY_PERCENT: u8 = 50" in material_rs,
         "Rust material engine does not provide all four modes with a 50 percent transparency cap")
+
+# Patch14: deterministic file clipboard paste, native clipboard ownership, and Patch13 ribbon restoration.
+require("actual.matches_logically(expected)" in app,
+        "Keyboard shortcut dispatcher is not using egui's platform-logical Ctrl/Command matching")
+require("let owner = HWND(raw as *mut core::ffi::c_void)" in windows and
+        "OpenClipboard(Some(owner))" in windows and
+        "OpenClipboard(None)" not in windows,
+        "Native CF_HDROP writer does not associate clipboard ownership with MyExplorer's HWND")
+require("if is_file_paste_shortcut(&ev, has_file_clipboard)" in main_rs and
+        "self.pending_file_paste = true" in main_rs and
+        "if has_file_clipboard && matches!(&ev, egui::Event::Paste(_))" in main_rs and
+        "queueing exactly one CF_HDROP file paste" in main_rs and
+        "file paste suppressed by modal UI or non-filesystem location" in main_rs,
+        "File clipboard Ctrl+V is not consumed and dispatched exactly once after the UI frame")
+require("DWMWA_SYSTEMBACKDROP_TYPE" in windows and "MAINWINDOW/Mica=2" in material_rs and
+        "TRANSIENTWINDOW/Desktop Acrylic=3" in material_rs and
+        "SetWindowCompositionAttribute" in windows and
+        "crate::material::apply_palette(&mut self.pal, self.s.material, self.s.transparency_percent)" in app,
+        "Rust material engine is missing the DWM Mica/Acrylic mapping or translucent palette pipeline")
+require("pub fn clamp_transparency" in material_rs and
+        "MAX_TRANSPARENCY_PERCENT: u8 = 50" in material_rs and
+        "palette.bg = transform(palette.bg)" in material_rs and
+        "palette.surface_high = transform(palette.surface_high)" in material_rs,
+        "Material engine does not enforce 50 percent transparency and apply alpha to shared UI surfaces")
+titlebar_rs = read("rust/material-engine/src/ui/titlebar.rs")
+require("painter.rect_filled(r, radius, p.bg)" in titlebar_rs and
+        "color.unwrap_or(p.on_surface_variant)" in titlebar_rs and
+        "theme::body(12.5), p.on_surface" in titlebar_rs,
+        "Ribbon active-tab fill, icon and text styling no longer match Patch13")
 
 if errors:
     print("MyExplorer Rust source verification: FAILED")

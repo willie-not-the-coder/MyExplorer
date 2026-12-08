@@ -260,7 +260,27 @@ fn clipboard_sequence_matches(cached: Option<u32>, current: Option<u32>) -> bool
     cached.is_none() || cached == current
 }
 
+/// egui's logical matching normalizes Ctrl on Windows/Linux and Command on macOS.
+/// Comparing the raw `command` field alone is not reliable for native integrations.
+fn shortcut_matches(actual: Modifiers, expected: Modifiers) -> bool {
+    // On Windows/Linux, egui maps COMMAND to Ctrl; on macOS it maps to Command.
+    // Logical matching is required for shortcuts received from native input.
+    actual.matches_logically(expected)
+}
+
 impl App {
+    /// True when the current OS clipboard or MyExplorer's current internal
+    /// clipboard contains files. Cached file paths are ignored after a newer
+    /// external clipboard sequence replaces them.
+    pub fn has_current_file_clipboard(&self) -> bool {
+        let current_sequence = crate::platform::clipboard_sequence_number();
+        let local = self.clip.as_ref().is_some_and(|clip| {
+            !clip.paths.is_empty()
+                && (clip.paths.iter().any(|path| crate::archive::split_virtual(path).is_some())
+                    || clipboard_sequence_matches(clip.sequence, current_sequence))
+        });
+        local || crate::platform::clipboard_has_files()
+    }
     pub fn new(ctx: &egui::Context, start: Option<PathBuf>, s: Settings) -> App {
         let startup_started = Instant::now();
         crate::startup::log("App::new: begin");
@@ -1428,9 +1448,14 @@ impl App {
                 if paths.is_empty() || matches!(self.tab().loc, Location::RecycleBin) {
                     return;
                 }
-                if !in_archive && !crate::platform::set_clipboard_files(&paths, cut) {
+                let os_clipboard_written = !in_archive && crate::platform::set_clipboard_files(&paths, cut);
+                if !in_archive && !os_clipboard_written {
                     crate::startup::log("CF_HDROP clipboard write failed; keeping an in-process fallback");
                 }
+                crate::startup::log(format!(
+                    "file clipboard prepared: paths={}, cut={}, os_cf_hdrop_written={}",
+                    paths.len(), cut, os_clipboard_written
+                ));
                 // Capture the current sequence even if OpenClipboard was busy
                 // and the OS write failed. If another application later replaces
                 // the clipboard, its sequence changes and the external CF_HDROP
@@ -1440,7 +1465,10 @@ impl App {
             }
             Cmd::Paste => {
                 if let Some(dir) = self.tab().loc.target_dir().map(Path::to_path_buf) {
+                    crate::startup::log(format!("file paste command dispatched to {}", dir.display()));
                     self.paste_into(dir);
+                } else {
+                    crate::startup::log("file paste ignored: active location has no filesystem target");
                 }
             }
             Cmd::PasteInto(dir) => self.paste_into(dir),
@@ -1987,9 +2015,18 @@ impl App {
         } else {
             match system {
                 Some((paths, cut)) if !paths.is_empty() => (paths, cut),
-                _ => return,
+                _ => {
+                    crate::startup::log(format!(
+                        "file paste has no usable CF_HDROP source (local_clip={}, os_clipboard_files={})",
+                        self.clip.is_some(), crate::platform::clipboard_has_files()
+                    ));
+                    return;
+                }
             }
         };
+        crate::startup::log(format!(
+            "file paste accepted: paths={}, cut={}, target={}", paths.len(), cut, dir.display()
+        ));
         if cut {
             ops::start(Op::Move { srcs: paths, dest: dir });
             self.clip = None;
@@ -2148,10 +2185,7 @@ impl App {
                 i.events.retain(|e| {
                     let is = match e {
                         egui::Event::Key { key, modifiers, pressed: true, .. } => {
-                            *key == s.logical_key
-                                && modifiers.alt == s.modifiers.alt
-                                && modifiers.shift == s.modifiers.shift
-                                && modifiers.command == s.modifiers.command
+                            *key == s.logical_key && shortcut_matches(*modifiers, s.modifiers)
                         }
                         egui::Event::Copy => {
                             s.logical_key == Key::C
@@ -2301,6 +2335,7 @@ impl App {
             self.cmds.push(Cmd::Cut);
         }
         if consume(sc(ctrl, Key::V)) {
+            crate::startup::log("Ctrl+V: logical shortcut consumed by App::handle_keys");
             self.cmds.push(Cmd::Paste);
         }
         if consume(sc(ctrl, Key::Z)) {
@@ -2494,6 +2529,30 @@ fn list_trash(tab: u64, req: u64) {
             }
         })
         .ok();
+}
+
+#[cfg(test)]
+mod shortcut_matching_tests {
+    use super::shortcut_matches;
+    use egui::Modifiers;
+
+    #[test]
+    fn control_modifier_matches_command_shortcuts() {
+        let control_only = Modifiers { ctrl: true, command: false, ..Modifiers::default() };
+        assert!(shortcut_matches(control_only, Modifiers::COMMAND));
+    }
+
+    #[test]
+    fn unmodified_key_does_not_match_command_shortcut() {
+        assert!(!shortcut_matches(Modifiers::NONE, Modifiers::COMMAND));
+    }
+
+    #[test]
+    fn shift_is_preserved_for_shortcut_matching() {
+        let control_shift = Modifiers { ctrl: true, shift: true, ..Modifiers::default() };
+        assert!(shortcut_matches(control_shift, Modifiers::COMMAND | Modifiers::SHIFT));
+        assert!(!shortcut_matches(control_shift, Modifiers::COMMAND));
+    }
 }
 
 #[cfg(test)]

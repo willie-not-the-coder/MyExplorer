@@ -1,6 +1,9 @@
 /// Non-Windows platforms do not have Windows 11 corner semantics.
 pub fn is_windows_11_or_later() -> bool { false }
 
+/// DWM redirection bitmap alpha is a Windows-only capability.
+pub fn supports_redirection_bitmap_alpha() -> bool { false }
+
 use crate::model::{DriveInfo, DriveKind, ATTR_HIDDEN, ATTR_READONLY};
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
