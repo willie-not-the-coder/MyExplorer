@@ -744,7 +744,7 @@ fn appearance(app: &mut App, ui: &mut Ui) {
                     });
                 });
             });
-            note(ui, t("Glass uses Mica (or legacy clear blur), Acrylic uses Desktop Acrylic (or its legacy acrylic fallback), and Color uses the accent tint. Surface transparency is limited to 50%. These effects apply only to the MyExplorer window."));
+            note(ui, t("Glass uses Mica with a Windows 10/11 21H2 blur fallback; Acrylic uses Desktop Acrylic with a low-tint legacy fallback (or its legacy acrylic fallback), and Color uses the accent tint. Surface transparency is limited to 50%. These effects apply only to the MyExplorer window."));
             surface_appearance_controls(ui, t("Ribbon"), &mut app.s.ribbon_appearance, app.s.material != MaterialMode::Solid, app.s.material == MaterialMode::Color);
             surface_appearance_controls(ui, t("Address bar"), &mut app.s.address_appearance, app.s.material != MaterialMode::Solid, app.s.material == MaterialMode::Color);
             surface_appearance_controls(ui, t("Command bar"), &mut app.s.command_appearance, app.s.material != MaterialMode::Solid, app.s.material == MaterialMode::Color);

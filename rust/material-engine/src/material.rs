@@ -36,10 +36,11 @@ pub fn native_backdrop_plan(
             accent_tint_alpha: 0,
         },
         MaterialMode::Glass if system_backdrop_supported => NativeBackdropPlan {
-            // Modern Windows uses its documented Mica system material.
-            // Older systems fall back to the donor's clear blur-behind recipe.
+            // Modern Windows uses its documented Mica system material. Keep
+            // the Windows 10/11-21H2 AccentPolicy fallback in the plan too, so
+            // it is available if DWM rejects the modern attribute at runtime.
             system_backdrop_type: 2,
-            accent_state: 0,
+            accent_state: 3,
             accent_tint_alpha: 0,
         },
         MaterialMode::Glass => NativeBackdropPlan {
@@ -49,14 +50,15 @@ pub fn native_backdrop_plan(
         },
         MaterialMode::Acrylic if system_backdrop_supported => NativeBackdropPlan {
             // Desktop Acrylic is the public DWM material for transient surfaces.
+            // Retain the low-tint legacy Acrylic fallback if DWM declines it.
             system_backdrop_type: 3,
-            accent_state: 0,
-            accent_tint_alpha: 0,
+            accent_state: 4,
+            accent_tint_alpha: 38,
         },
         MaterialMode::Acrylic => NativeBackdropPlan {
             system_backdrop_type: 1,
             accent_state: 4,
-            accent_tint_alpha: 120,
+            accent_tint_alpha: 38,
         },
     }
 }
@@ -198,11 +200,11 @@ mod tests {
     }
 
     #[test]
-    fn glass_uses_clear_blur_primary_and_mica_fallback() {
+    fn glass_uses_mica_with_blur_behind_fallback_even_if_dwm_rejects_it() {
         let modern = native_backdrop_plan(MaterialMode::Glass, true);
         let legacy = native_backdrop_plan(MaterialMode::Glass, false);
         assert_eq!(modern.system_backdrop_type, 2);
-        assert_eq!(modern.accent_state, 0);
+        assert_eq!(modern.accent_state, 3);
         assert_eq!(legacy.system_backdrop_type, 1);
         assert_eq!(legacy.accent_state, 3);
         assert_eq!(modern.accent_tint_alpha, 0);
@@ -210,15 +212,15 @@ mod tests {
     }
 
     #[test]
-    fn acrylic_uses_dwm_desktop_acrylic_with_neutral_legacy_fallback() {
+    fn acrylic_uses_dwm_desktop_acrylic_with_low_tint_legacy_fallback() {
         let modern = native_backdrop_plan(MaterialMode::Acrylic, true);
         let legacy = native_backdrop_plan(MaterialMode::Acrylic, false);
         assert_eq!(modern.system_backdrop_type, 3);
-        assert_eq!(modern.accent_state, 0);
+        assert_eq!(modern.accent_state, 4);
         assert_eq!(legacy.system_backdrop_type, 1);
         assert_eq!(legacy.accent_state, 4);
-        assert_eq!(modern.accent_tint_alpha, 0);
-        assert_eq!(legacy.accent_tint_alpha, 120);
+        assert_eq!(modern.accent_tint_alpha, 38);
+        assert_eq!(legacy.accent_tint_alpha, 38);
     }
 
     #[test]
@@ -229,11 +231,9 @@ mod tests {
             transparency_percent: 40,
             tint_percent: 100,
         };
-        // Color32 stores translucent colors in premultiplied form, so r()/g()/b()
-        // return alpha-scaled channel values (42/54/66 at 60% opacity here).
-        // Compare the full value against an independently constructed
-        // unmultiplied RGBA color to verify hue preservation without mistaking
-        // premultiplication for an accent tint.
+        // Color32 stores translucent colors in premultiplied-alpha form.
+        // Compare against a separately constructed RGBA value, not the
+        // unmultiplied RGB input channels via r()/g()/b().
         let expected = Color32::from_rgba_unmultiplied(70, 90, 110, 153);
         for mode in [MaterialMode::Glass, MaterialMode::Acrylic] {
             let surface = panel_surface(base, mode, appearance, accent);

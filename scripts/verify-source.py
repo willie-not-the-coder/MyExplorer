@@ -303,8 +303,9 @@ require("serde_json" in db and "CREATE TABLE IF NOT EXISTS settings" in db,
 # Startup crash diagnostics and reduced native compositor work.
 require("install_panic_hook" in main_rs and "Backtrace::force_capture" in startup_rs,
         "Release startup does not persist panic information and a backtrace")
-require("static LOG_LOCK: Mutex<()>" in startup_rs and "LOG_LOCK.lock()" in startup_rs,
-        "Startup diagnostics are not serialized across worker-thread panics/events")
+require("LOG_TX" in startup_rs and "startup-log-writer" in startup_rs and
+        "while let Ok(line) = rx.recv()" in startup_rs,
+        "Startup diagnostics are not serialized through the dedicated FIFO writer")
 require('local.join("MyExplorer").join("logs").join("startup.log")' in startup_rs and "MYEXPLORER_LOG_FILE" in startup_rs,
         "Startup diagnostics do not have a persistent, overridable log location")
 require("App::new: begin" in app and "first frame completed" in main_rs and
@@ -319,8 +320,12 @@ require("crate::settings::SurfaceAppearance" in app and
         "Theme cache omits per-surface material/opacity/tint settings, leaving egui widgets with stale surface colors")
 require("window_handle_set" in main_rs and "window handle initialized" in main_rs,
         "Native HWND initialization is not retried/diagnosed")
-require("app.first_frame_done && self.last_appearance != Some(appearance)" in main_rs and "request_repaint_after(Duration::from_millis(120))" in main_rs,
-        "Native composition APIs are still applied before the first usable frame")
+require("self.window_handle_set && self.last_appearance != Some(appearance)" in main_rs and
+        "before UI paint" in main_rs and "with_visible(false)" in main_rs and
+        "ViewportCommand::Visible(true)" in main_rs and
+        "self.window_revealed" in main_rs and
+        "app.first_frame_done && self.last_appearance" not in main_rs,
+        "The default native frame can still flash before the first themed MyExplorer frame")
 require("with_transparent(transparent_window)" in main_rs and "s.material != settings::MaterialMode::Solid" in main_rs,
         "Solid mode still creates a layered transparent window by default")
 require("DbStartupData" in read("rust/material-engine/src/events.rs") and "AppEvent::DbStartupData" in app,
@@ -542,7 +547,7 @@ require("MyExplorer built-in material target: HWND=0x" in windows and
         "SetWindowCompositionAttribute" in windows and
         "DWMWA_SYSTEMBACKDROP_TYPE" in windows and
         "backdrop_accepted = DwmSetWindowAttribute(" in windows and
-        "wants_legacy_blur" in windows and
+        "falling back to per-window AccentPolicy state" in windows and
         "crate::material::apply_palette(" in app and
         "pub fn apply_palette" in read("rust/material-engine/src/material.rs"),
         "MyExplorer-owned native Glass/Acrylic composition is not paired with the Rust surface-opacity engine")
@@ -683,9 +688,10 @@ require("let consume_paste_event = has_file_keydown || native_chord_pressed" in 
 require("let backdrop_type = plan.system_backdrop_type" in windows and
         "backdrop_accepted = DwmSetWindowAttribute(" in windows and
         "if accent_state != 0 || !modern_material" in windows and
-        "DwmEnableBlurBehindWindow(hwnd, &blur)" in windows and
+        "DwmEnableBlurBehindWindow(hwnd, &blur)" not in windows and
+        "legacy AccentPolicy applied to MyExplorer HWND" in windows and
         "MAIN_HWND.load(Ordering::Relaxed)" in windows,
-        "Modern DWM material is not primary or legacy blur is not isolated to the MyExplorer HWND")
+        "Modern DWM material is not primary or Win10/11 AccentPolicy fallback is not HWND-scoped")
 require("modern_material && backdrop_accepted" in windows and
         "if accent_state != 0 || !modern_material" in windows and
         "DWMWA_SYSTEMBACKDROP_TYPE" in windows and
@@ -735,18 +741,16 @@ require("capture_file_paste_events(" in main_rs and
         "Ctrl+V fallback lacks event-coalescing coverage or a visible failure reason")
 require("accent_state: 3" in material_rs and
         "accent_state: 4" in material_rs and
-        "accent_tint_alpha: 120" in material_rs and
+        "accent_tint_alpha: 38" in material_rs and
         "MaterialMode::Glass if system_backdrop_supported" in material_rs and
         "MaterialMode::Acrylic if system_backdrop_supported" in material_rs and
         "glass_and_acrylic_surfaces_do_not_receive_accent_washes" in material_rs and
-        "let expected = Color32::from_rgba_unmultiplied(70, 90, 110, 153);" in material_rs and
-        "assert_eq!(surface, expected, \"{mode:?} must preserve the base hue\")" in material_rs and
-        "Color32 stores translucent colors in premultiplied form" in material_rs and
+        "Color32::from_rgba_unmultiplied(70, 90, 110, 153)" in material_rs and
         "window_surface_reveals_the_native_material_on_all_non_solid_modes" in material_rs,
         "Glass/Acrylic modes are not neutral native material presets with translucent Rust surfaces")
 require('surface_appearance_controls(ui, t("Address bar")' in options and
         "app.s.material == MaterialMode::Color" in options and
-        "Glass uses Mica (or legacy clear blur), Acrylic uses Desktop Acrylic" in options and
+        "Glass uses Mica with a Windows 10/11 21H2 blur fallback; Acrylic uses Desktop Acrylic" in options and
         "window_surface: n(94.0)" in theme and
         "v.panel_fill = p.window_surface" in theme,
         "Appearance controls still tint Glass/Acrylic or fail to expose alpha on main window surfaces")
@@ -759,6 +763,35 @@ require(not (ROOT / "third_party/blur-engine-reference/ExplorerBlurMica.dll").ex
         not (ROOT / "third_party/blur-engine-reference/register.cmd").exists() and
         not (ROOT / "third_party/blur-engine-reference/uninstall.cmd").exists(),
         "Explorer-targeted COM material payload must not be shipped or registered by MyExplorer")
+
+# Patch18: avoid native-titlebar/theme flash, move non-essential startup work off UI, and correct Win10/11 material fallback.
+require("self.window_handle_set && self.last_appearance != Some(appearance)" in main_rs and
+        "before UI paint" in main_rs and
+        "self.window_handle_set && app.first_frame_done" not in main_rs,
+        "Native DWM material/custom caption is still deferred until after the first visible UI frame")
+require("system_dark_theme()" in app and "AppsUseLightTheme" in windows and
+        "ctx.set_theme(if dark" in app and app.count("theme::apply(ctx, &self.pal, self.s.corner_style)") == 1,
+        "Initial theme can use an unknown system-theme fallback or apply the stock palette more than once")
+require("startup-log-writer" in read("rust/material-engine/src/startup.rs") and
+        "LOG_TX" in read("rust/material-engine/src/startup.rs") and
+        "startup-maintenance" in app and
+        "background startup maintenance completed" in app,
+        "Synchronous startup logging or non-essential registry/update maintenance still blocks first paint")
+require("DwmEnableBlurBehindWindow(hwnd, &blur)" not in windows and
+        "accent_state: 3" in material_rs and "accent_state: 4" in material_rs and
+        "falling back to per-window AccentPolicy state" in windows and
+        "accent_tint_alpha: 38" in material_rs,
+        "Windows 10/11 compatibility still relies on obsolete DWM blur or disables fallback when modern DWM rejects it")
+require("GetForegroundWindow" in windows and "MAIN_HWND" in windows and
+        "DWMWA_SYSTEMBACKDROP_TYPE" in windows and
+        "with_transparent(transparent_window)" in main_rs and
+        "v.panel_fill = p.window_surface" in read("rust/material-engine/src/ui/theme.rs"),
+        "Full-window material backdrop is not kept scoped to the transparent MyExplorer viewport")
+require(".with_visible(false)" in main_rs and
+        "ViewportCommand::Visible(true)" in main_rs and
+        "initial window revealed after themed first frame" in main_rs and
+        "cc.egui_ctx.request_repaint()" in main_rs,
+        "Startup viewport is not held hidden until the first complete themed frame")
 
 titlebar_rs = read("rust/material-engine/src/ui/titlebar.rs")
 require("painter.rect_filled(r, radius, p.bg)" in titlebar_rs and

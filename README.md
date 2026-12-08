@@ -88,6 +88,14 @@ Patch17 adds an HWND-scoped native Ctrl+V rising-edge fallback alongside the efr
 
 The material fix makes the main window, default egui panel/widget fills, status bar and content surfaces alpha-capable so the native backdrop can actually show through. Supported Windows 11 builds use public DWM Mica/Desktop Acrylic as primary composition; legacy AccentPolicy/blur-behind is used only as a fallback. Glass/Acrylic are neutral materials and no longer inherit the accent wash used by Color. All effects remain scoped to MyExplorer's HWND; no Windows Explorer process integration is installed. See `PATCH17-CHANGELOG.md`, `PATCH17-VERIFICATION.md` and `PATCH17-BUILD-STATUS.md`.
 
-## Patch18 — Glass/Acrylic test correction
 
-Patch18 corrects the Glass/Acrylic no-accent-wash regression assertion. egui `Color32` stores translucent colors in premultiplied form, so its `r()`, `g()`, and `b()` accessors return alpha-scaled channels. The test now compares the complete surface against an independently constructed `Color32::from_rgba_unmultiplied(...)` expected value. No production material behavior is changed by this compile/test fix. See `PATCH18-CHANGELOG.md` and `PATCH18-VERIFICATION.md`.
+## Patch18 — first-frame theme, startup and backdrop compatibility
+
+Patch18 applies the MyExplorer HWND material and custom caption before the first visible UI paint, resolves the Windows light/dark preference from the Personalize registry before eframe's initial theme pass, and moves non-essential update/registry maintenance and log-file I/O off the UI thread. Windows 11 22H2+ uses the documented DWM Mica/Desktop Acrylic system backdrop. Windows 10 and Windows 11 21H2 use the HWND-scoped AccentPolicy compatibility path; modern DWM rejection also falls back instead of silently disabling blur. The legacy Acrylic tint follows the donor engine's 15% neutral clear-blur recipe. The Patch17 Color32 premultiplication test is corrected to compare complete RGBA values.
+
+
+## Patch18 — startup first-frame reveal and Windows material compatibility
+
+Patch18 starts the native viewport hidden and reveals it only after the first fully themed MyExplorer frame has been rendered, the HWND has been captured, and the custom caption/backdrop has been applied. This prevents the default native titlebar/old client frame from appearing briefly during launch. Startup logging is asynchronous; theme selection is read from the saved Windows AppsUseLightTheme preference before the first frame; expensive update cleanup and default-file-manager registry repair run on a worker; pins/recents/cache statistics and folder listings hydrate asynchronously.
+
+Glass/Acrylic remain MyExplorer-owned effects. Windows 11 22H2+ uses the documented per-window DWM Mica (Glass) or Desktop Acrylic (Acrylic) backdrop; Windows 10 and Windows 11 21H2 use a per-window AccentPolicy compatibility fallback. The obsolete DwmEnableBlurBehindWindow call is not used because it no longer produces blur on Windows 8 and later. The donor's Explorer-specific COM/DLL integration is excluded.

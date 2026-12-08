@@ -44,6 +44,9 @@ struct Shell {
     /// A file Ctrl+V captured before egui consumes the raw input. It is
     /// dispatched once after this frame has recalculated the active text focus.
     pending_file_paste: bool,
+    /// Keep the native window hidden until the first themed frame is fully
+    /// painted and the HWND has received its custom caption/backdrop settings.
+    window_revealed: bool,
 }
 
 fn persisted_window_size(inner_rect: Option<egui::Rect>, zoom_factor: f32) -> Option<[f32; 2]> {
@@ -308,21 +311,21 @@ impl eframe::App for Shell {
         #[cfg(windows)]
         {
             let appearance = (app.s.material, app.s.transparency_percent.min(50), app.s.corner_style, app.is_dark(&ctx));
-            // DWM/composition mutations are applied once after the first frame
-            // and whenever material, corner style, or dark mode changes.
-            if self.window_handle_set && app.first_frame_done && self.last_appearance != Some(appearance) {
-                startup::log("native window appearance: apply begin");
+            // Apply the HWND backdrop and custom-caption style in the first
+            // callback, before ui::root paints anything. Waiting for
+            // first_frame_done exposed a decorated/opaque native frame first,
+            // then visibly replaced it with MyExplorer's themed titlebar.
+            if self.window_handle_set && self.last_appearance != Some(appearance) {
+                startup::log("native window appearance: first-frame apply begin");
                 ctx.send_viewport_cmd(egui::ViewportCommand::Transparent(
                     appearance.0 != settings::MaterialMode::Solid,
                 ));
                 platform::apply_window_appearance(appearance.0, appearance.1, appearance.2, appearance.3);
                 self.last_appearance = Some(appearance);
                 startup::log(format!(
-                    "native window appearance: applied {:?}/{:?}/dark={}",
+                    "native window appearance: applied before UI paint {:?}/{:?}/dark={}",
                     appearance.0, appearance.2, appearance.3
                 ));
-            } else if self.window_handle_set && !app.first_frame_done {
-                ctx.request_repaint_after(Duration::from_millis(120));
             }
         }
         ui::widgets::set_pal(app.pal, app.s.corner_style);
@@ -379,6 +382,19 @@ impl eframe::App for Shell {
         if first_frame { startup::log("first frame: dialogs and overlays painted"); }
         native_drag_out(app, &ctx);
         app.run_cmds(&ctx);
+
+        // eframe creates the viewport hidden. Reveal it only after the first
+        // complete frame has the saved app theme, custom titlebar and native
+        // backdrop in place. This prevents the default Win32 caption/client
+        // surface from flashing before MyExplorer's own chrome is ready.
+        if !self.window_revealed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            self.window_revealed = true;
+            startup::log(format!(
+                "initial window revealed after themed first frame: {:?}",
+                app.started.elapsed()
+            ));
+        }
 
         // Remember window size / maximized state.
         let zoom_factor = ctx.zoom_factor();
@@ -699,6 +715,9 @@ fn main() -> eframe::Result {
         .with_min_inner_size([680.0, 420.0])
         .with_decorations(false)
         .with_transparent(transparent_window)
+        // Windows can otherwise display a default native caption/client frame
+        // before the first egui frame applies the saved MyExplorer theme.
+        .with_visible(false)
         .with_maximized(s.maximized)
         .with_drag_and_drop(true)
         .with_icon(app_icon());
@@ -717,12 +736,16 @@ fn main() -> eframe::Result {
             let app_started = std::time::Instant::now();
             let app = app::App::new(&cc.egui_ctx, start, s);
             startup::log(format!("App::new completed in {:?}", app_started.elapsed()));
+            // Ensure an initial redraw is scheduled even though the native
+            // viewport starts hidden; Shell reveals it after its first frame.
+            cc.egui_ctx.request_repaint();
             Ok(Box::new(Shell {
                 app,
                 last_geometry: None,
                 window_handle_set: false,
                 last_appearance: None,
                 pending_file_paste: false,
+                window_revealed: false,
             }))
         }),
     );

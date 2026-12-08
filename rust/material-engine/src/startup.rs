@@ -6,11 +6,10 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{mpsc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-static LOG_FILE: OnceLock<PathBuf> = OnceLock::new();
-static LOG_LOCK: Mutex<()> = Mutex::new(());
+static LOG_TX: OnceLock<Option<mpsc::Sender<String>>> = OnceLock::new();
 
 fn resolve_log_file() -> PathBuf {
     let mut candidates = Vec::new();
@@ -38,20 +37,53 @@ fn resolve_log_file() -> PathBuf {
     fallback
 }
 
-/// Append a timestamped startup/runtime event. Errors are deliberately ignored:
-/// diagnostics must never become a new reason for the application to fail.
+fn log_sender() -> Option<&'static mpsc::Sender<String>> {
+    LOG_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<String>();
+        let spawned = std::thread::Builder::new()
+            .name("startup-log-writer".into())
+            .spawn(move || {
+                let path = resolve_log_file();
+                let mut file = OpenOptions::new().create(true).append(true).open(path).ok();
+                while let Ok(line) = rx.recv() {
+                    if file.is_none() {
+                        let retry_path = resolve_log_file();
+                        file = OpenOptions::new().create(true).append(true).open(retry_path).ok();
+                    }
+                    if let Some(file) = file.as_mut() {
+                        let _ = file.write_all(line.as_bytes());
+                        // Flush on the worker thread, never on the UI thread.
+                        let _ = file.flush();
+                    }
+                }
+            });
+        spawned.ok().map(|_| tx)
+    }).as_ref()
+}
+
+fn write_log_fallback(line: &str) {
+    let path = resolve_log_file();
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(line.as_bytes());
+        let _ = file.flush();
+    }
+}
+
+/// Append a timestamped event through a dedicated writer thread. Startup and
+/// first-frame logging must not repeatedly open and flush a file on the UI
+/// thread; a synchronous fallback is retained only if the writer cannot start.
 pub fn log(message: impl AsRef<str>) {
-    let _guard = LOG_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let path = LOG_FILE.get_or_init(resolve_log_file);
     let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let line = format!(
         "{}.{:03} pid={} {}\n",
         elapsed.as_secs(), elapsed.subsec_millis(), std::process::id(), message.as_ref()
     );
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = file.write_all(line.as_bytes());
-        let _ = file.flush();
+    if let Some(sender) = log_sender() {
+        if sender.send(line.clone()).is_ok() {
+            return;
+        }
     }
+    write_log_fallback(&line);
 }
 
 /// Installs a process-wide panic hook before any UI or worker threads start.

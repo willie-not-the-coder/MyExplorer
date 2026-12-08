@@ -1,3 +1,6 @@
+/// No Windows Personalize registry setting exists on non-Windows platforms.
+pub fn system_dark_theme() -> Option<bool> { None }
+
 /// Non-Windows platforms do not have Windows 11 corner semantics.
 pub fn is_windows_11_or_later() -> bool { false }
 

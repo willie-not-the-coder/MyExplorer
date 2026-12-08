@@ -408,14 +408,27 @@ impl App {
                 .ok();
         }
         crate::startup::log("App::new: initial folder state ready; filesystem paths and SQLite lists will hydrate asynchronously");
-        crate::updater::cleanup();
-        if let (Some((reg, crate::platform::DefaultScope::User)), Ok(exe)) =
-            (crate::platform::default_file_manager(), std::env::current_exe())
-        {
-            if !util::paths_equal(&reg, &exe) {
-                let _ = crate::platform::set_default_file_manager_in(&exe, crate::platform::DefaultScope::User);
-            }
-        }
+        // These are housekeeping tasks, not launch prerequisites. Registry
+        // probes/repairs and stale-update cleanup can touch slow disk or shell
+        // state, so run them off the UI thread after the first window is ready.
+        let _ = std::thread::Builder::new()
+            .name("startup-maintenance".into())
+            .spawn(|| {
+                crate::updater::cleanup();
+                if let (Some((registered, crate::platform::DefaultScope::User)), Ok(exe)) =
+                    (crate::platform::default_file_manager(), std::env::current_exe())
+                {
+                    if !util::paths_equal(&registered, &exe) {
+                        if let Err(error) = crate::platform::set_default_file_manager_in(
+                            &exe,
+                            crate::platform::DefaultScope::User,
+                        ) {
+                            crate::startup::log(format!("background default-file-manager repair failed: {error}"));
+                        }
+                    }
+                }
+                crate::startup::log("background startup maintenance completed");
+            });
         if app.s.update_check && util::now_unix() - app.s.update_last_check >= crate::updater::AUTO_CHECK_INTERVAL {
             app.s.update_last_check = util::now_unix();
             app.mark_settings_dirty();
@@ -535,9 +548,8 @@ impl App {
         match self.s.theme {
             ThemePref::Dark => true,
             ThemePref::Light => false,
-            ThemePref::Default => ctx
-                .system_theme()
-                .map(|t| t == egui::Theme::Dark)
+            ThemePref::Default => crate::platform::system_dark_theme()
+                .or_else(|| ctx.system_theme().map(|theme| theme == egui::Theme::Dark))
                 .unwrap_or(false),
         }
     }
@@ -572,7 +584,9 @@ impl App {
             self.s.ribbon_appearance, self.s.address_appearance,
             self.s.command_appearance, self.s.sidebar_appearance,
         );
-        theme::apply(ctx, &self.pal, self.s.corner_style);
+        // Set egui's theme first, then install the final app palette once.
+        // Applying a provisional palette before set_theme can briefly expose
+        // egui's stock visuals during native viewport initialization.
         ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
         theme::apply(ctx, &self.pal, self.s.corner_style);
         crate::ui::textrender::apply_style(ctx);

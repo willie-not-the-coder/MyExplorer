@@ -12,7 +12,7 @@ use windows::core::{s, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BI_RGB, BITMAP, BITMAPINFO,
-    BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP, HGDIOBJ, HRGN,
+    BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
 };
 use windows::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
@@ -655,6 +655,27 @@ pub fn list_drives() -> Vec<DriveInfo> {
     out
 }
 
+/// Read the user's AppsUseLightTheme preference before the first eframe
+/// viewport exists. egui's system_theme() may be unavailable during App::new,
+/// which otherwise paints a light default theme and flips on the first frame.
+pub fn system_dark_theme() -> Option<bool> {
+    static THEME: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *THEME.get_or_init(|| unsafe {
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+        let mut value: u32 = 1;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            windows::core::w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut value as *mut u32 as *mut core::ffi::c_void),
+            Some(&mut size),
+        ).ok().map(|_| value == 0)
+    })
+}
+
 /// Windows accent color (DWM), if available.
 pub fn accent_color() -> Option<[u8; 3]> {
     use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
@@ -765,10 +786,12 @@ struct WindowCompositionAttributeData {
 
 /// Applies native material composition to MyExplorer's own top-level HWND.
 /// Supported Windows 11 builds use the documented DWM Mica/Desktop Acrylic
-/// system backdrop as the primary effect. Older Windows builds use the legacy
-/// clear blur-behind or acrylic AccentPolicy fallback. All composition is
-/// applied to MAIN_HWND only; no Explorer COM registration, DLL injection, or
-/// separate explorer.exe mutation occurs.
+/// system backdrop as the primary effect. Windows 10 and Windows 11 21H2 use
+/// the per-window AccentPolicy blur/acrylic compatibility path. The obsolete
+/// DwmEnableBlurBehindWindow API is intentionally not used because Windows 8+
+/// does not produce its old blur effect. All composition is applied to
+/// MAIN_HWND only; no Explorer COM registration, DLL injection, or separate
+/// explorer.exe mutation occurs.
 pub fn apply_window_appearance(
     material: crate::settings::MaterialMode,
     _transparency_percent: u8,
@@ -776,7 +799,7 @@ pub fn apply_window_appearance(
     dark: bool,
 ) {
     use windows::Win32::Graphics::Dwm::{
-        DwmEnableBlurBehindWindow, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWM_BLURBEHIND, DWM_BB_ENABLE,
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
         DWMWINDOWATTRIBUTE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
     };
@@ -794,12 +817,10 @@ pub fn apply_window_appearance(
         let use_alpha = material != crate::settings::MaterialMode::Solid;
         let build = windows_build_number();
         let supports_backdrop = build >= 22_621;
-        let supports_legacy_mica = (22_000..22_621).contains(&build);
-        // Do not stack the legacy DWM blur effect under a modern system
-        // backdrop: on Windows 11 it can wash out Mica/Acrylic and make the
-        // panel alpha appear almost opaque. Keep it only for pre-11 Glass.
-        let wants_legacy_blur = material == crate::settings::MaterialMode::Glass
-            && !supports_backdrop && !supports_legacy_mica;
+        // Windows 11 22H2+ has the public DWM system backdrop API. Windows 10
+        // and Windows 11 21H2 use the per-window AccentPolicy compatibility
+        // path below. Do not rely on DwmEnableBlurBehindWindow: Microsoft
+        // documents that it no longer produces blur beginning with Windows 8.
 
         // DWM's negative margins create a full-client "sheet of glass". Reset
         // the margins in Solid mode so stale alpha composition cannot remain
@@ -811,17 +832,6 @@ pub fn apply_window_appearance(
         };
         if let Err(error) = DwmExtendFrameIntoClientArea(hwnd, &margins) {
             crate::startup::log(format!("DWM client-frame extension failed: {error}"));
-        }
-
-        // Clear any previous legacy effect on each mode change. Pre-Windows 11
-        // Glass enables DWM blur-behind; Color remains simple tinted translucency.
-        let mut blur = DWM_BLURBEHIND::default();
-        blur.dwFlags = DWM_BB_ENABLE;
-        blur.fEnable = BOOL(if wants_legacy_blur { 1 } else { 0 });
-        blur.hRgnBlur = HRGN::default();
-        blur.fTransitionOnMaximized = BOOL(0);
-        if let Err(error) = DwmEnableBlurBehindWindow(hwnd, &blur) {
-            crate::startup::log(format!("DWM blur-behind registration failed: {error}"));
         }
 
         // Windows 11 24H2 (build 26100) introduced the explicit redirection
@@ -848,11 +858,15 @@ pub fn apply_window_appearance(
         );
 
         let plan = crate::material::native_backdrop_plan(material, supports_backdrop);
+        let modern_material = matches!(
+            material,
+            crate::settings::MaterialMode::Glass | crate::settings::MaterialMode::Acrylic
+        ) && supports_backdrop;
         let mut backdrop_accepted = false;
 
         // Public DWMWA_SYSTEMBACKDROP_TYPE is supported from Windows 11 22H2.
-        // Mica is MAINWINDOW (2), Desktop Acrylic is TRANSIENTWINDOW (3), and
-        // switching to Solid/Color explicitly selects NONE (1).
+        // MAINWINDOW (2) is Mica for Glass; TRANSIENTWINDOW (3) is Desktop
+        // Acrylic. The enum applies the material to the entire HWND bounds.
         if supports_backdrop {
             let backdrop_type = plan.system_backdrop_type;
             backdrop_accepted = DwmSetWindowAttribute(
@@ -861,30 +875,19 @@ pub fn apply_window_appearance(
                 &backdrop_type as *const _ as *const core::ffi::c_void,
                 std::mem::size_of_val(&backdrop_type) as u32,
             ).is_ok();
-        } else if (22_000..22_621).contains(&build) {
-            // Windows 11 21H2 shipped the undocumented Mica switch (1029).
-            // Always write it so switching from Glass to Solid/Color/Acrylic
-            // also clears a previously enabled Mica backdrop.
-            let mica_enabled = BOOL(if material == crate::settings::MaterialMode::Glass { 1 } else { 0 });
-            let mica_result = DwmSetWindowAttribute(
-                hwnd,
-                DWMWINDOWATTRIBUTE(1029),
-                &mica_enabled as *const _ as *const core::ffi::c_void,
-                std::mem::size_of_val(&mica_enabled) as u32,
-            );
-            backdrop_accepted = material == crate::settings::MaterialMode::Glass && mica_result.is_ok();
         }
 
-        let modern_material = matches!(
-            material,
-            crate::settings::MaterialMode::Glass | crate::settings::MaterialMode::Acrylic
-        ) && (supports_backdrop || ((22_000..22_621).contains(&build)
-            && material == crate::settings::MaterialMode::Glass));
+        // The fallback state is deliberately non-zero in the plan even on
+        // Windows 11 22H2+. If DWM refuses the modern material (for example
+        // for a layered/transparent swapchain window), try the same HWND-scoped
+        // AccentPolicy used on Windows 10 rather than silently disabling blur.
         let accent_state = if modern_material && backdrop_accepted {
             crate::startup::log(format!("DWM material backdrop accepted: mode={material:?}, build={build}"));
             0
+        } else if matches!(material, crate::settings::MaterialMode::Glass | crate::settings::MaterialMode::Acrylic) {
+            crate::startup::log(format!("DWM backdrop unavailable: mode={material:?}, build={build}; falling back to per-window AccentPolicy state {}", plan.accent_state));
+            plan.accent_state
         } else {
-            crate::startup::log(format!("DWM backdrop unavailable: mode={material:?}, build={build}; using AccentPolicy state {}", plan.accent_state));
             plan.accent_state
         };
         let tint_alpha = if material == crate::settings::MaterialMode::Acrylic {
@@ -893,8 +896,9 @@ pub fn apply_window_appearance(
             0
         };
         let tint_rgb = if dark { 0x202020u32 } else { 0xF3F3F3u32 };
-        // AccentPolicy uses AABBGGRR. Glass's tint is transparent; Acrylic's
-        // 15% tint mirrors ClearBlurBackdrop in the supplied WinUI reference.
+        // AccentPolicy uses AABBGGRR. The donor ClearBlurBackdrop uses a low
+        // 15% neutral tint/luminosity; keep the same subtle tint for the
+        // Windows 10/11-21H2 Acrylic compatibility fallback.
         let gradient_color = ((tint_alpha as u32) << 24)
             | ((tint_rgb & 0xFF) << 16)
             | (tint_rgb & 0xFF00)
@@ -924,8 +928,15 @@ pub fn apply_window_appearance(
                     type SetWindowCompositionAttributeFn =
                         unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> i32;
                     let call: SetWindowCompositionAttributeFn = std::mem::transmute(raw_proc);
-                    let _ = call(hwnd, &mut data);
+                    let accepted = call(hwnd, &mut data) != 0;
+                    crate::startup::log(format!(
+                        "legacy AccentPolicy applied to MyExplorer HWND: mode={material:?}, state={accent_state}, accepted={accepted}"
+                    ));
+                } else {
+                    crate::startup::log("legacy AccentPolicy unavailable: SetWindowCompositionAttribute export not found");
                 }
+            } else {
+                crate::startup::log("legacy AccentPolicy unavailable: user32.dll handle not found");
             }
         }
 
