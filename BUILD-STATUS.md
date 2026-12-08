@@ -54,3 +54,20 @@ Patch14 resumes the interrupted source workspace from the Patch13 baseline. Wind
 The uploaded WinUI material project was reviewed and its material behavior was adapted to the native Rust/egui + Win32 architecture: Solid, accent Color, DWM Mica Glass, and DWM Desktop Acrylic with legacy AccentPolicy fallbacks. Shared palette surfaces are alpha-adjusted with a 0–50% manual transparency cap; foreground text/icons remain opaque. The sample's Explorer-specific DLL is not injected into MyExplorer. `src/ui/titlebar.rs` is restored byte-for-byte from the clean Patch13 baseline to preserve its ribbon tab selection colors and visual hierarchy.
 
 Patch14 source verification: **229 static integrity checks passed**. The Patch13-to-Patch14 diff applies cleanly and reproduces the prepared source tree; archive integrity and SHA-256 checks pass. A Windows compile and runtime test remain pending because this environment has no Cargo, rustc, PowerShell or Windows GNU toolchain. See `PATCH14-CHANGELOG.md` and `PATCH14-VERIFICATION.md` for scope and required Windows tests.
+
+
+## Patch15 Windows 0.61 import and source cleanup — 2026-12-08
+
+Patch15 corrects the `BOOL` import in `platform/windows.rs`: the pinned `windows = 0.61` crate exposes the projected BOOL wrapper through `windows::core::BOOL`, not `windows::Win32::Foundation::BOOL`. The DWM fields continue to use the same `windows::core::BOOL` representation.
+
+Patch15 also removes the unused `third_party/` references (ExplorerBlurMica DLL/registration scripts, Supercons glyph source, and WPF split-view donor), the unbuilt C++ implementation in `apps/` and `core/`, and stale `res/MyExplorer.rc` / `res/no_default_manifest.specs`. The active Rust `build.rs` only consumes `res/MyExplorer.ico` and `res/MyExplorer.manifest`; the release workflow compiles the Rust target and packages it through the retained Inno Setup installer.
+
+The source verifier explicitly rejects reintroduction of these obsolete trees. Native Windows compilation and runtime validation must still be performed by the Windows GitHub Actions runner.
+
+## Patch15 BOOL import and source-tree cleanup — 2026-12-08
+
+Patch15 fixes the Windows `windows = 0.61` compile error by importing the projected BOOL wrapper from `windows::core::BOOL`. It is not exported from `windows::Win32::Foundation` in this version. Existing DWM `BOOL` values retain the same 32-bit representation and `.as_bool()` behavior.
+
+The active release is the Rust/egui target under `rust/material-engine/`. `build.rs` consumes only `res/MyExplorer.ico` and `res/MyExplorer.manifest`; GitHub Actions runs Cargo and packages the resulting executable with the retained Inno Setup installer. Patch15 removes the unbuilt C++ source under `apps/` and `core/`, the old unused `res/MyExplorer.rc` and `res/no_default_manifest.specs`, and the entire reference-only `third_party/` tree (ExplorerBlurMica DLL and scripts, Supercons TSX glyph source, and WPF split-view donor). The active Rust UI uses `egui_material_icons`; split view and materials are implemented in Rust. None of the removed trees were compiled, linked, loaded, or installed by the current release workflow.
+
+`python scripts/verify-source.py` passes 232 static integrity checks and now rejects reintroduction of the removed non-build trees. The Patch14-to-Patch15 patch is checked against a clean Patch14 baseline. A native Windows compiler run remains necessary to confirm the build on the Windows GitHub Actions runner.

@@ -8,8 +8,8 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicIsize, Ordering};
 
-use windows::core::{s, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HANDLE, HGLOBAL, HWND, POINT};
+use windows::core::{s, BOOL, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BI_RGB, BITMAP, BITMAPINFO,
     BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP, HGDIOBJ, HRGN,

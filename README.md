@@ -1,6 +1,6 @@
 # MyExplorer
 
-MyExplorer is a Rust/egui Windows file manager with Material Symbols, persistent Explorer-style tabs, optional two-pane navigation, archive operations, search, preview, and configurable appearance. The active application and its Settings implementation are in `rust/material-engine/`. The previous C++ implementation remains in the repository as a legacy reference and is not part of the current Windows build.
+MyExplorer is a Rust/egui Windows file manager with Material Symbols, persistent Explorer-style tabs, optional two-pane navigation, archive operations, search, preview, and configurable appearance. The active application and its Settings implementation are in `rust/material-engine/`. The release repository contains only components used by the active Rust build, Windows packaging workflow, or installer.
 
 ## Build on Windows
 
@@ -30,9 +30,9 @@ Preferences are serialized in the SQLite settings table. Navigation width, side-
 
 Patch08 adds Windows OLE drag-out for file selections, per-user This PC / Win+E file-manager overrides with restoration, window-wide Glass/Acrylic transparency, deferred native “Show more options”, path-bar clipboard actions, Open With cancellation handling, file-list Ctrl+C/X/V shortcuts, and a This PC Analyze disk command. See `PATCH08-CHANGELOG.md` for implementation details and the Windows test checklist.
 
-## Imported components
+## Native components
 
-The imported split-view WPF source and blur-engine files are preserved under `third_party/` for traceability. Split view is ported natively to MyExplorer's Rust tab model in `src/ui/splitview.rs`. The blur engine's Solid/Glass/Acrylic mode behavior is applied to MyExplorer's own window through the Windows composition API. The Explorer-targeted COM registration scripts are reference material only: they are not executed by the application or installer and are not used to inject into or alter the stock Windows shell.
+Split view and Solid/Color/Glass/Acrylic materials are implemented natively in the Rust application. The reference-only C++, WPF, COM DLL, and icon-source trees are excluded from the release source because they are not compiled, linked, loaded, or installed by the active build. MyExplorer uses its own Win32/DWM implementation and does not register or inject an Explorer-targeted COM DLL into the stock Windows shell.
 
 The Send to context-menu submenu provides Bluetooth transfer, ZIP compression, and Desktop shortcut creation. Bluetooth delegates to the Windows File Transfer experience; the Windows wizard may still require the user to select a receiver.
 
@@ -64,3 +64,8 @@ Patch13 adapts the supplied donor's persistent drag lifecycle and Shell-native `
 ## Patch14
 
 Patch14 restores the Patch13 ribbon/titlebar visuals, corrects native CF_HDROP clipboard ownership and file Ctrl+V routing, and adapts the uploaded WinUI material reference into MyExplorer's Rust/Win32 DWM material engine. See `PATCH14-CHANGELOG.md` and `PATCH14-VERIFICATION.md` for details and Windows testing requirements.
+
+
+## Patch15 source cleanup
+
+Patch15 fixes the Windows 0.61 `BOOL` import by using `windows::core::BOOL`. It also removes the unused C++ legacy application, old RC resource script, reference-only WPF/Explorer COM trees, and the unused Supercons glyph source. The active Rust build only consumes the icon and application manifest from `res/`; `build.rs` generates the executable resources itself. The build workflow and installer are retained. See `PATCH15-CHANGELOG.md`, `PATCH15-CLEANUP-REPORT.md`, and `PATCH15-VERIFICATION.md`.

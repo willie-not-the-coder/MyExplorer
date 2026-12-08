@@ -62,13 +62,21 @@ required_files = [
     "scripts/verify-source.py",
     "installer/MyExplorer.iss",
     ".github/workflows/build.yml",
-    "third_party/blur-engine-reference/ExplorerBlurMica.dll",
-    "third_party/blur-engine-reference/README.md",
-    "third_party/split-view-reference/src/ViewModels/PaneViewModel.cs",
-    "third_party/split-view-reference/src/Views/PaneView.xaml",
 ]
 for name in required_files:
     require((ROOT / name).is_file(), f"Missing required file: {name}")
+
+# The active release is a Rust/egui application. Reference-only C++, WPF,
+# COM DLLs, stale RC resources and unused icon sources are intentionally not packaged.
+for obsolete_path in (
+    "third_party",
+    "apps",
+    "core",
+    "res/MyExplorer.rc",
+    "res/no_default_manifest.specs",
+):
+    require(not (ROOT / obsolete_path).exists(),
+            f"Obsolete, non-build component must not be packaged: {obsolete_path}")
 
 cargo_text = read("rust/material-engine/Cargo.toml")
 build_rs = read("rust/material-engine/build.rs")
@@ -123,6 +131,11 @@ require("Win32_UI_Input_KeyboardAndMouse" in win_features,
 require("Win32_System_DataExchange" in win_features and "Win32_System_Ole" in win_features and
         "Win32_UI_Shell" in win_features,
         "Clipboard sequence, OLE initialization and Shell drag APIs are missing their Windows features")
+require("use windows::core::{s, BOOL, HSTRING, PCWSTR};" in windows and
+        "Win32::Foundation::{BOOL" not in windows,
+        "Windows 0.61 BOOL must be imported from windows::core, not Win32::Foundation")
+require("BOOL(if use_alpha { 1 } else { 0 })" in windows and "BOOL(0)" in windows,
+        "DWM blur structure BOOL values must use the projected windows::core::BOOL type")
 
 # Compile compatibility with the pinned eframe/egui 0.36.2 + windows 0.61 API.
 rs_sources = "\n".join(
@@ -267,9 +280,9 @@ require("MaterialMode::Glass" in windows and "MaterialMode::Acrylic" in windows,
 require("SetWindowCompositionAttribute" in windows and "GetProcAddress" in windows,
         "Composition API is not dynamically resolved")
 require("not register or inject" in windows and "COM DLL into the stock Windows shell" in windows,
-        "Safety boundary around imported Explorer COM engine is missing")
-require("Explorer-targeted COM registration scripts are reference material only" in readme,
-        "README does not explain why the Explorer-targeted COM DLL is not installed")
+        "Safety boundary around Explorer-specific COM integration is missing")
+require("reference-only C++, WPF, COM DLL, and icon-source trees are excluded" in readme,
+        "README does not document removal of non-build reference components")
 require("ExplorerBlurMica.dll" not in installer and "register.cmd" not in installer,
         "Installer attempts to install/register the Explorer COM DLL")
 
