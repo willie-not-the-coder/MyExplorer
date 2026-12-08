@@ -297,13 +297,16 @@ fn open_clipboard_retry() -> bool {
         return false;
     }
     let owner = HWND(raw as *mut core::ffi::c_void);
-    for _ in 0..10 {
+    // Windows Explorer and other clipboard providers can hold the clipboard
+    // briefly while publishing delayed-rendered CF_HDROP data. A 100 ms window
+    // was too short for some real-world Shell clipboard hand-offs.
+    for _ in 0..30 {
         if unsafe { OpenClipboard(Some(owner)) }.is_ok() {
             return true;
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    crate::startup::log("clipboard open failed after 10 retries");
+    crate::startup::log("clipboard open failed after 30 retries (600 ms)");
     false
 }
 
@@ -709,8 +712,9 @@ struct WindowCompositionAttributeData {
 }
 
 /// Applies the Rust material engine to the complete MyExplorer HWND.
-/// This affects only MAIN_HWND; it does not register or inject any COM DLL into the stock Windows shell.
-/// Explorer-specific DLL scripts remain reference-only.
+/// This affects only the top-level HWND returned by eframe for this MyExplorer
+/// process. No Explorer COM extension, shell registration, or Explorer process
+/// modification is involved; panel tint/opacity is rendered by the Rust palette.
 /// Glass maps to the DWM Mica base backdrop on Windows 11 22H2+ (legacy
 /// blur-behind otherwise); Acrylic maps to Desktop Acrylic with legacy
 /// AccentPolicy fallback. Color remains an accent-tinted translucent palette.
@@ -732,13 +736,12 @@ pub fn apply_window_appearance(
         return;
     }
     let hwnd = HWND(raw as *mut core::ffi::c_void);
+    crate::startup::log(format!(
+        "MyExplorer built-in material target: HWND=0x{raw:X}, mode={material:?}"
+    ));
     enforce_custom_titlebar(hwnd);
     unsafe {
         let use_alpha = material != crate::settings::MaterialMode::Solid;
-        let wants_blur = matches!(
-            material,
-            crate::settings::MaterialMode::Glass | crate::settings::MaterialMode::Acrylic
-        );
         let build = windows_build_number();
         let supports_backdrop = build >= 22_621;
         let supports_legacy_mica = (22_000..22_621).contains(&build);

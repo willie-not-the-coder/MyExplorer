@@ -30,9 +30,11 @@ Preferences are serialized in the SQLite settings table. Navigation width, side-
 
 Patch08 adds Windows OLE drag-out for file selections, per-user This PC / Win+E file-manager overrides with restoration, window-wide Glass/Acrylic transparency, deferred native “Show more options”, path-bar clipboard actions, Open With cancellation handling, file-list Ctrl+C/X/V shortcuts, and a This PC Analyze disk command. See `PATCH08-CHANGELOG.md` for implementation details and the Windows test checklist.
 
-## Imported components
+## Material engine ownership
 
-The imported split-view WPF source and blur-engine files are preserved under `third_party/` for traceability. Split view is ported natively to MyExplorer's Rust tab model in `src/ui/splitview.rs`. The blur engine's Solid/Glass/Acrylic mode behavior is applied to MyExplorer's own window through the Windows composition API. The Explorer-targeted COM registration scripts are reference material only: they are not executed by the application or installer and are not used to inject into or alter the stock Windows shell.
+Solid, Color, Glass and Acrylic are built into MyExplorer. Rust paints the translucent ribbon, address/command bars, navigation sidebar and content surfaces; the Windows backend applies DWM Mica/Acrylic or a legacy composition fallback to the top-level HWND created for MyExplorer. It does not install a shell extension or change the appearance of the separate Windows Explorer process. The Explorer-targeted `ExplorerBlurMica.dll` and its COM registration/unregistration scripts were removed from the Patch15 source package so they cannot be mistaken for a MyExplorer component or run against `explorer.exe`.
+
+Split view is implemented natively in MyExplorer's Rust tab model in `rust/material-engine/src/ui/splitview.rs`.
 
 The Send to context-menu submenu provides Bluetooth transfer, ZIP compression, and Desktop shortcut creation. Bluetooth delegates to the Windows File Transfer experience; the Windows wizard may still require the user to select a receiver.
 
@@ -68,3 +70,8 @@ Patch14 restores the Patch13 ribbon/titlebar visuals, corrects native CF_HDROP c
 ## Resumed Patch14 source package
 
 This working tree includes the resumed Patch13-to-Patch14 changes. See `PATCH14-RESUMED-CHANGELOG.md` for the Ctrl+V event flow, Patch10 ribbon restoration, per-panel material settings, Windows backdrop mapping and titlebar behavior. See `PATCH14-RESUMED-VERIFICATION.md` for source checks and Windows-only runtime limitations.
+
+
+## Patch15 — reliable file paste and app-owned materials
+
+Patch15 captures CF_HDROP Ctrl+V at the eframe raw-input boundary, keeps a one-shot pending request, and dispatches it after the current frame has refreshed text-editor focus. The initial keydown starts exactly one transfer; key repeats are swallowed; a paste-only platform event is supported; modified shortcuts and text-editor input are preserved. The Explorer-specific COM DLL and registration scripts have been removed. The built-in material path remains in MyExplorer's Rust palette and its own HWND-based DWM bridge. See `PATCH15-CHANGELOG.md` and `PATCH15-VERIFICATION.md`.

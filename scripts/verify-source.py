@@ -62,8 +62,6 @@ required_files = [
     "scripts/verify-source.py",
     "installer/MyExplorer.iss",
     ".github/workflows/build.yml",
-    "third_party/blur-engine-reference/ExplorerBlurMica.dll",
-    "third_party/blur-engine-reference/README.md",
     "third_party/split-view-reference/src/ViewModels/PaneViewModel.cs",
     "third_party/split-view-reference/src/Views/PaneView.xaml",
 ]
@@ -262,15 +260,19 @@ require("show_pane(app, ui, a, left, focused == left)" in splitview and "show_pa
 require("split_ratio" in splitview and "app.save_settings()" in splitview,
         "Split sash ratio is not persisted")
 
-# Imported blur settings are applied to MyExplorer only and are resolved dynamically.
+# Built-in material effects are hosted by the current MyExplorer HWND only.
 require("MaterialMode::Glass" in windows and "MaterialMode::Acrylic" in windows,
         "Glass/Acrylic composition modes are not connected to the Windows layer")
 require("SetWindowCompositionAttribute" in windows and "GetProcAddress" in windows,
         "Composition API is not dynamically resolved")
-require("not register or inject" in windows and "COM DLL into the stock Windows shell" in windows,
-        "Safety boundary around imported Explorer COM engine is missing")
-require("Explorer-targeted COM registration scripts are reference material only" in readme,
-        "README does not explain why the Explorer-targeted COM DLL is not installed")
+require("MAIN_HWND.load(Ordering::Relaxed)" in windows and
+        "MyExplorer built-in material target" in windows and
+        "top-level HWND returned by eframe for this MyExplorer" in windows,
+        "Built-in material code does not explicitly target MyExplorer's own top-level window")
+require(not (ROOT / "third_party/blur-engine-reference").exists(),
+        "Explorer-targeted COM DLL or registration scripts are still shipped in the source tree")
+require("were removed from the Patch15 source package" in readme,
+        "README does not document removal of the Explorer-targeted COM payload")
 require("ExplorerBlurMica.dll" not in installer and "register.cmd" not in installer,
         "Installer attempts to install/register the Explorer COM DLL")
 
@@ -505,10 +507,11 @@ require("actual.matches_exact(expected)" in app and "actual.command |= actual.ct
         "consume(sc(ctrl, Key::F))" in app and "consume(sc(alt, Key::ArrowLeft))" in app and
         "memory.surrender_focus(focused)" in content,
         "Core file, undo, tab, window, search and navigation shortcuts are not routed from the file view")
-require("capture_file_paste_after_ui(" in main_rs and
-        "is_initial_file_paste_shortcut(event, true)" in main_rs and
-        "has_current_file_clipboard" in main_rs and
-        "Ctrl+V: queued exactly one post-focus CF_HDROP file paste" in main_rs,
+require("capture_file_paste_events(" in main_rs and
+        "self.pending_file_paste = true" in main_rs and
+        "std::mem::take(&mut self.pending_file_paste)" in main_rs and
+        "Ctrl+V: raw-input file paste captured" in main_rs and
+        "has_current_file_clipboard" in main_rs,
         "Ctrl+V raw input hook does not deterministically route file clipboard paste")
 ui_frame = main_rs[main_rs.index("ui::root(app, ui);"):main_rs.index("ui::dialogs::show(app, &ctx);")]
 require(ui_frame.index("ui::root(app, ui);") < ui_frame.index("app.handle_keys(&ctx);") < ui_frame.index("app.run_cmds(&ctx);"),
@@ -612,11 +615,12 @@ require("clipboard_sequence_matches(clip.sequence, current_sequence)" in app and
         "external_clipboard_replacement_invalidates_cached_file_paths" in app,
         "Ctrl+V does not arbitrate local and external file clipboards or test stale-cache invalidation")
 ui_frame = main_rs[main_rs.index("ui::root(app, ui);"):main_rs.index("ui::dialogs::show(app, &ctx);")]
-require("capture_file_paste_after_ui(" in ui_frame and
+require("app.handle_keys(&ctx);" in ui_frame and
+        "std::mem::take(&mut self.pending_file_paste)" in ui_frame and
         "app.cmds.push(app::Cmd::Paste)" in ui_frame and
-        ui_frame.index("capture_file_paste_after_ui(") < ui_frame.index("app.handle_keys(&ctx);") and
-        "Ctrl+V: queued exactly one post-focus CF_HDROP file paste" in ui_frame,
-        "Ctrl+V file clipboard is not consumed before shortcut dispatch and queued once after UI focus refresh")
+        ui_frame.index("app.handle_keys(&ctx);") < ui_frame.index("std::mem::take(&mut self.pending_file_paste)") < ui_frame.index("app.run_cmds(&ctx);") and
+        "captured native file paste; queued one post-focus Cmd::Paste" in ui_frame,
+        "Ctrl+V file clipboard is not dispatched once after current-frame focus refresh")
 require("let down = egui_down || (crate::platform::has_native_drag() && crate::platform::primary_button_down())" in app,
         "External drag promotion still depends only on egui pointer state after WM_MOUSELEAVE")
 require("&format!(\"{} (Alt+P)\", t(\"Preview pane\"))" in toolbar and
@@ -645,15 +649,18 @@ require("let owner = HWND(raw as *mut core::ffi::c_void)" in windows and
         "OpenClipboard(Some(owner))" in windows and
         "OpenClipboard(None)" not in windows,
         "Native CF_HDROP writer does not associate clipboard ownership with MyExplorer's HWND")
-require("capture_file_paste_after_ui(" in main_rs and
-        "is_initial_file_paste_shortcut(event, true)" in main_rs and
-        "if matches!(event, egui::Event::Paste(_))" in main_rs and
-        "Ctrl+V: queued exactly one post-focus CF_HDROP file paste" in main_rs and
-        "file paste suppressed by modal UI or non-filesystem location" in main_rs,
-        "File clipboard Ctrl+V is not consumed and dispatched exactly once after the UI frame")
-require("use super::{is_file_paste_shortcut, is_initial_file_paste_shortcut};" in main_rs and
-        "only_initial_file_paste_keydown_queues_a_transfer" in main_rs,
-        "File-paste unit tests do not import and exercise the non-repeat keydown helper")
+require("capture_file_paste_events(" in main_rs and
+        "self.pending_file_paste = true" in main_rs and
+        "std::mem::take(&mut self.pending_file_paste)" in main_rs and
+        "captured native file paste; queued one post-focus Cmd::Paste" in main_rs and
+        "file paste left to focused text editor" in main_rs,
+        "File clipboard Ctrl+V is not captured at raw input and dispatched once after current-frame focus")
+require("use super::{capture_file_paste_events, is_file_paste_shortcut, is_initial_file_paste_shortcut};" in main_rs and
+        "repeated_file_paste_keydown_is_swallowed_without_a_second_transfer" in main_rs and
+        "paste_event_without_a_keydown_queues_one_file_transfer" in main_rs and
+        "modified_paste_is_not_captured_or_removed" in main_rs and
+        "text_editor_focus_leaves_file_paste_events_for_text_editing" in main_rs,
+        "File-paste event pipeline lacks runtime-path regression tests")
 require("let wants_legacy_blur = material == crate::settings::MaterialMode::Glass" in windows and
         "!supports_backdrop && !supports_legacy_mica" in windows,
         "Legacy blur-behind is stacked beneath a modern Windows 11 system backdrop")
