@@ -69,3 +69,7 @@ Patch14 restores the Patch13 ribbon/titlebar visuals, corrects native CF_HDROP c
 ## Patch15 source cleanup
 
 Patch15 fixes the Windows 0.61 `BOOL` import by using `windows::core::BOOL`. It also removes the unused C++ legacy application, old RC resource script, reference-only WPF/Explorer COM trees, and the unused Supercons glyph source. The active Rust build only consumes the icon and application manifest from `res/`; `build.rs` generates the executable resources itself. The build workflow and installer are retained. See `PATCH15-CHANGELOG.md`, `PATCH15-CLEANUP-REPORT.md`, and `PATCH15-VERIFICATION.md`.
+
+## Patch16 shortcut modifier fix
+
+Patch16 normalizes native Ctrl/Command modifier aliases before exact shortcut matching. This addresses the Windows CI regression where `ctrl=true, command=false` did not match egui's `Modifiers::COMMAND` pattern. Exact matching retains Shift and Alt distinctions. See `PATCH16-CHANGELOG.md` and `PATCH16-VERIFICATION.md`.

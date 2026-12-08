@@ -260,12 +260,25 @@ fn clipboard_sequence_matches(cached: Option<u32>, current: Option<u32>) -> bool
     cached.is_none() || cached == current
 }
 
-/// egui's logical matching normalizes Ctrl on Windows/Linux and Command on macOS.
-/// Comparing the raw `command` field alone is not reliable for native integrations.
-fn shortcut_matches(actual: Modifiers, expected: Modifiers) -> bool {
-    // On Windows/Linux, egui maps COMMAND to Ctrl; on macOS it maps to Command.
-    // Logical matching is required for shortcuts received from native input.
-    actual.matches_logically(expected)
+/// Match a native key event against a shortcut using an explicit platform alias.
+///
+/// Some Windows input paths populate `ctrl` without also setting egui's logical
+/// `command` field. egui 0.36.2's `matches_exact` correctly compares the logical
+/// Ctrl/Command pair, but it expects the native state to have that alias populated.
+/// Normalize the alias here, then use exact matching so Ctrl+Shift+X cannot also
+/// trigger the plain Ctrl+X command.
+fn shortcut_matches(mut actual: Modifiers, expected: Modifiers) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        actual.command |= actual.mac_cmd;
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        actual.command |= actual.ctrl;
+    }
+
+    actual.matches_exact(expected)
 }
 
 impl App {
@@ -2552,6 +2565,27 @@ mod shortcut_matching_tests {
         let control_shift = Modifiers { ctrl: true, shift: true, ..Modifiers::default() };
         assert!(shortcut_matches(control_shift, Modifiers::COMMAND | Modifiers::SHIFT));
         assert!(!shortcut_matches(control_shift, Modifiers::COMMAND));
+    }
+
+    #[test]
+    fn alt_is_preserved_for_shortcut_matching() {
+        let control_alt = Modifiers { ctrl: true, alt: true, ..Modifiers::default() };
+        assert!(!shortcut_matches(control_alt, Modifiers::COMMAND));
+        assert!(shortcut_matches(control_alt, Modifiers::COMMAND | Modifiers::ALT));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_command_matches_logical_command_shortcuts() {
+        let mac_command = Modifiers { mac_cmd: true, command: false, ..Modifiers::default() };
+        assert!(shortcut_matches(mac_command, Modifiers::COMMAND));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn mac_command_does_not_alias_to_windows_linux_command_shortcuts() {
+        let mac_command = Modifiers { mac_cmd: true, command: false, ..Modifiers::default() };
+        assert!(!shortcut_matches(mac_command, Modifiers::COMMAND));
     }
 }
 

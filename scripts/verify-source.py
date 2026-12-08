@@ -508,7 +508,7 @@ require('t("Copy path")' in toolbar and 't("Paste path")' in toolbar and
 require("0x8007_04C7" in windows and "0x8000_4004" in windows and
         "then_some(HWND(raw as *mut core::ffi::c_void))" in windows,
         "Open With cancellation is not treated as a normal dismissal or lacks an owner HWND")
-require("actual.matches_logically(expected)" in app and
+require("shortcut_matches(*modifiers, s.modifiers)" in app and
         "consume(sc(ctrl, Key::C))" in app and "consume(sc(ctrl, Key::X))" in app and
         "consume(sc(ctrl, Key::V))" in app and "consume(sc(ctrl, Key::Z))" in app and
         "consume(sc(ctrl, Key::T))" in app and "consume(sc(ctrl, Key::N))" in app and
@@ -645,8 +645,16 @@ require("MaterialMode::Solid" in material_rs and "MaterialMode::Color" in materi
         "Rust material engine does not provide all four modes with a 50 percent transparency cap")
 
 # Patch14: deterministic file clipboard paste, native clipboard ownership, and Patch13 ribbon restoration.
-require("actual.matches_logically(expected)" in app,
-        "Keyboard shortcut dispatcher is not using egui's platform-logical Ctrl/Command matching")
+# Patch16: normalize the raw Ctrl/Command alias before exact shortcut matching.
+require("actual.command |= actual.ctrl" in app and
+        "actual.command |= actual.mac_cmd" in app and
+        "actual.matches_exact(expected)" in app and
+        "actual.matches_logically(expected)" not in app,
+        "Shortcut matching does not normalize native Ctrl/Command aliases before exact modifier matching")
+require("fn alt_is_preserved_for_shortcut_matching()" in app and
+        "fn shift_is_preserved_for_shortcut_matching()" in app and
+        "mac_command_does_not_alias_to_windows_linux_command_shortcuts" in app,
+        "Shortcut modifier regression tests do not cover Shift, Alt and platform-specific Command behavior")
 require("let owner = HWND(raw as *mut core::ffi::c_void)" in windows and
         "OpenClipboard(Some(owner))" in windows and
         "OpenClipboard(None)" not in windows,
