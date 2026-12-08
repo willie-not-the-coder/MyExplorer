@@ -664,7 +664,7 @@ pub fn system_dark_theme() -> Option<bool> {
         use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
         let mut value: u32 = 1;
         let mut size = std::mem::size_of::<u32>() as u32;
-        RegGetValueW(
+        let status = RegGetValueW(
             HKEY_CURRENT_USER,
             windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
             windows::core::w!("AppsUseLightTheme"),
@@ -672,7 +672,12 @@ pub fn system_dark_theme() -> Option<bool> {
             None,
             Some(&mut value as *mut u32 as *mut core::ffi::c_void),
             Some(&mut size),
-        ).ok().map(|_| value == 0)
+        );
+        if status.is_ok() {
+            Some(value == 0)
+        } else {
+            None
+        }
     })
 }
 

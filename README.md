@@ -99,3 +99,8 @@ Patch18 applies the MyExplorer HWND material and custom caption before the first
 Patch18 starts the native viewport hidden and reveals it only after the first fully themed MyExplorer frame has been rendered, the HWND has been captured, and the custom caption/backdrop has been applied. This prevents the default native titlebar/old client frame from appearing briefly during launch. Startup logging is asynchronous; theme selection is read from the saved Windows AppsUseLightTheme preference before the first frame; expensive update cleanup and default-file-manager registry repair run on a worker; pins/recents/cache statistics and folder listings hydrate asynchronously.
 
 Glass/Acrylic remain MyExplorer-owned effects. Windows 11 22H2+ uses the documented per-window DWM Mica (Glass) or Desktop Acrylic (Acrylic) backdrop; Windows 10 and Windows 11 21H2 use a per-window AccentPolicy compatibility fallback. The obsolete DwmEnableBlurBehindWindow call is not used because it no longer produces blur on Windows 8 and later. The donor's Explorer-specific COM/DLL integration is excluded.
+
+
+## Patch19 — Windows registry result type fix
+
+Patch19 corrects `system_dark_theme()` to treat `RegGetValueW` as a Windows `WIN32_ERROR` status result. It now explicitly maps a successful status to `Some(value == 0)` and a failed registry read to `None`, matching the function's `Option<bool>` return type and the existing registry helper conventions. The startup theme selection behavior is unchanged. A static verifier prevents reintroducing the mismatched `.ok().map(...)` expression.

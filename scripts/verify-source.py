@@ -772,6 +772,11 @@ require("self.window_handle_set && self.last_appearance != Some(appearance)" in 
 require("system_dark_theme()" in app and "AppsUseLightTheme" in windows and
         "ctx.set_theme(if dark" in app and app.count("theme::apply(ctx, &self.pal, self.s.corner_style)") == 1,
         "Initial theme can use an unknown system-theme fallback or apply the stock palette more than once")
+require("let status = RegGetValueW(" in windows and
+        "if status.is_ok()" in windows and "Some(value == 0)" in windows and
+        "None" in windows[windows.index("pub fn system_dark_theme") : windows.index("/// Windows accent color") ] and
+        ".ok().map(|_| value == 0)" not in windows,
+        "AppsUseLightTheme registry status is mapped to Result<bool, Error> instead of Option<bool>")
 require("startup-log-writer" in read("rust/material-engine/src/startup.rs") and
         "LOG_TX" in read("rust/material-engine/src/startup.rs") and
         "startup-maintenance" in app and
