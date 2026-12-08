@@ -229,9 +229,15 @@ mod tests {
             transparency_percent: 40,
             tint_percent: 100,
         };
+        // Color32 stores translucent colors in premultiplied form, so r()/g()/b()
+        // return alpha-scaled channel values (42/54/66 at 60% opacity here).
+        // Compare the full value against an independently constructed
+        // unmultiplied RGBA color to verify hue preservation without mistaking
+        // premultiplication for an accent tint.
+        let expected = Color32::from_rgba_unmultiplied(70, 90, 110, 153);
         for mode in [MaterialMode::Glass, MaterialMode::Acrylic] {
             let surface = panel_surface(base, mode, appearance, accent);
-            assert_eq!([surface.r(), surface.g(), surface.b()], [70, 90, 110]);
+            assert_eq!(surface, expected, "{mode:?} must preserve the base hue");
             assert_eq!(surface.a(), 153);
         }
     }

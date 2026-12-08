@@ -739,6 +739,9 @@ require("accent_state: 3" in material_rs and
         "MaterialMode::Glass if system_backdrop_supported" in material_rs and
         "MaterialMode::Acrylic if system_backdrop_supported" in material_rs and
         "glass_and_acrylic_surfaces_do_not_receive_accent_washes" in material_rs and
+        "let expected = Color32::from_rgba_unmultiplied(70, 90, 110, 153);" in material_rs and
+        "assert_eq!(surface, expected, \"{mode:?} must preserve the base hue\")" in material_rs and
+        "Color32 stores translucent colors in premultiplied form" in material_rs and
         "window_surface_reveals_the_native_material_on_all_non_solid_modes" in material_rs,
         "Glass/Acrylic modes are not neutral native material presets with translucent Rust surfaces")
 require('surface_appearance_controls(ui, t("Address bar")' in options and
