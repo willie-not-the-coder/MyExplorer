@@ -822,7 +822,7 @@ fn apply_maximized_work_area(hwnd: HWND) {
         GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        IsZoomed, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+        GetWindowRect, IsZoomed, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
     };
     unsafe {
         if !IsZoomed(hwnd).as_bool() {
@@ -837,6 +837,18 @@ fn apply_maximized_work_area(hwnd: HWND) {
             return;
         }
         let work = info.rcWork;
+        // WM_GETMINMAXINFO normally puts the HWND directly at rcWork. Avoid a
+        // redundant SetWindowPos in that case: it can interrupt DWM's native
+        // maximize animation and cause a one-frame resize/repaint.
+        let mut current = windows::Win32::Foundation::RECT::default();
+        if GetWindowRect(hwnd, &mut current).is_ok()
+            && current.left == work.left
+            && current.top == work.top
+            && current.right == work.right
+            && current.bottom == work.bottom
+        {
+            return;
+        }
         let _ = SetWindowPos(
             hwnd,
             None,
@@ -846,6 +858,23 @@ fn apply_maximized_work_area(hwnd: HWND) {
             work.bottom - work.top,
             SWP_NOZORDER | SWP_NOACTIVATE,
         );
+    }
+}
+
+/// Repair only the native frame geometry after maximize/restore transitions.
+/// The expensive DWM backdrop setup remains cached until the appearance itself
+/// changes. WM_GETMINMAXINFO still owns the taskbar-safe maximized rectangle.
+pub fn sync_window_state(maximized: bool) {
+    let raw = MAIN_HWND.load(Ordering::Relaxed);
+    if raw == 0 {
+        return;
+    }
+    let hwnd = HWND(raw as *mut core::ffi::c_void);
+    if !custom_titlebar_ready() {
+        enforce_custom_titlebar(hwnd);
+    }
+    if maximized {
+        apply_maximized_work_area(hwnd);
     }
 }
 

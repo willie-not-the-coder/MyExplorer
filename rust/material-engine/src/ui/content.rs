@@ -639,6 +639,34 @@ mod interaction_tests {
     }
 
     #[test]
+    fn right_click_keeps_the_previously_highlighted_rename_range() {
+        let name = "résumé.txt";
+        let highlighted = Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(1),
+            egui::text::CCursor::new(6),
+        ));
+        assert_eq!(
+            super::selected_char_bounds(
+                name,
+                super::context_menu_cursor_range(name, None, highlighted),
+            ),
+            Some((1, 6)),
+        );
+
+        let current = Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(2),
+            egui::text::CCursor::new(5),
+        ));
+        assert_eq!(
+            super::selected_char_bounds(
+                name,
+                super::context_menu_cursor_range(name, current, highlighted),
+            ),
+            Some((2, 5)),
+        );
+    }
+
+    #[test]
     fn rename_selection_uses_character_ranges_and_utf8_byte_offsets() {
         let name = "résumé.txt";
         assert_eq!(super::char_to_byte_index(name, 0), 0);
@@ -766,12 +794,31 @@ fn selected_char_bounds(text: &str, range: Option<CCursorRange>) -> Option<(usiz
     (start < end).then_some((start, end))
 }
 
+fn context_menu_cursor_range(
+    text: &str,
+    current: Option<CCursorRange>,
+    previous: Option<CCursorRange>,
+) -> Option<CCursorRange> {
+    if selected_char_bounds(text, current).is_some() {
+        current
+    } else if selected_char_bounds(text, previous).is_some() {
+        previous
+    } else {
+        current
+    }
+}
+
 fn rename_editor(app: &mut App, ui: &mut Ui, rect: Rect, multiline: bool) {
     let ti = app.active;
     let p = app.pal;
     let id = Id::new(("rename", app.tabs[ti].id));
     let Some(rename) = app.tabs[ti].rename.as_mut() else { return };
     let mut text = rename.text.clone();
+    // Snapshot selection before TextEdit handles this frame's pointer events.
+    // A right-click can otherwise collapse the highlighted range before the
+    // custom context menu queries it.
+    let previous_cursor_range = TextEdit::load_state(ui.ctx(), id)
+        .and_then(|state| state.cursor.char_range());
     ui.painter().rect_filled(rect, widgets::ui_radius(4), p.surface_lowest);
     let edit = if multiline {
         TextEdit::multiline(&mut text).desired_rows(2).horizontal_align(egui::Align::Center).vertical_align(egui::Align::Min)
@@ -803,6 +850,16 @@ fn rename_editor(app: &mut App, ui: &mut Ui, rect: Rect, multiline: bool) {
     let mut cursor_range = TextEdit::load_state(ui.ctx(), id)
         .and_then(|state| state.cursor.char_range());
     if resp.secondary_clicked() {
+        // Preserve a non-empty selection if the TextEdit collapsed it while
+        // processing the secondary click. This matches native edit controls:
+        // right-clicking highlighted text keeps that selection for Cut/Copy.
+        let had_current_selection = selected_char_bounds(&text, cursor_range).is_some();
+        cursor_range = context_menu_cursor_range(&text, cursor_range, previous_cursor_range);
+        if !had_current_selection && selected_char_bounds(&text, cursor_range).is_some() {
+            let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+            state.cursor.set_char_range(cursor_range);
+            state.store(ui.ctx(), id);
+        }
         resp.request_focus();
         app.text_input_focused = true;
     }

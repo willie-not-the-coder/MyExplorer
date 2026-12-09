@@ -547,7 +547,7 @@ require("dialog_width = (viewport.width() * (2.0 / 3.0))" in read("rust/material
         "dialog_height = (viewport.height() * (2.0 / 3.0))" in read("rust/material-engine/src/ui/dialogs.rs") and
         "ui.available_height()" in read("rust/material-engine/src/ui/options.rs"),
         "Disk Analyzer and Settings do not size responsively to approximately two thirds of the current window")
-require("let text_focus = self.text_input_focused;" in app and
+require("let text_focus = self.text_input_focused || rename_active || ctx.egui_wants_keyboard_input();" in app and
         "consume(sc(ctrl, Key::Z))" in app and "consume(sc(ctrl, Key::V))" in app and
         "app.text_input_focused = false" in content,
         "Ctrl+V/Ctrl+Z shortcut routing still retains stale text-field focus")
@@ -577,7 +577,7 @@ require("GetClipboardSequenceNumber" in windows and "clipboard_sequence_number" 
         "clipboard_sequence_matches" in app,
         "Ctrl+V clipboard arbitration cannot detect replacement of MyExplorer's cached file clipboard")
 require("app.text_input_focused = false" in content and "find_text_focused" in findbar and
-        "let text_focus = self.text_input_focused;" in app,
+        "let text_focus = self.text_input_focused || rename_active || ctx.egui_wants_keyboard_input();" in app,
         "File click does not release the current-frame text-field shortcut focus latch")
 require("pub const HEIGHT: f32 = 37.8" in read("rust/material-engine/src/ui/titlebar.rs") and
         "pub const ADDRESS_HEIGHT: f32 = 39.6" in toolbar and
@@ -642,7 +642,7 @@ require("capture_file_paste_events(" in main_rs and
         "native_file_paste_shortcut_pressed(has_file_clipboard)" in main_rs and
         "file paste left to focused text editor" not in main_rs,
         "File clipboard Ctrl+V is not captured at raw input and dispatched once after current-frame focus")
-require("use super::{capture_file_paste_events, is_file_paste_shortcut, is_initial_file_paste_shortcut};" in main_rs and
+require("capture_file_paste_events, file_paste_is_allowed, is_file_paste_shortcut" in main_rs and
         "repeated_file_paste_keydown_is_swallowed_without_a_second_transfer" in main_rs and
         "paste_event_without_a_keydown_queues_one_file_transfer" in main_rs and
         "modified_paste_is_not_captured_or_removed" in main_rs and
@@ -813,6 +813,32 @@ require("fn char_to_byte_index" in content and "fn selected_char_bounds" in cont
         "t(\"Paste\")" in content and "t(\"Select all\")" in content and
         "its own response must" in content and "if !rename_active" in content,
         "Rename editor does not own its text context menu or suppress competing file/background input")
+# Patch24: retain the active rename selection through right-click and route clipboard
+# shortcuts to egui's TextEdit rather than the file-level Copy/Cut/Paste commands.
+require("previous_cursor_range = TextEdit::load_state(ui.ctx(), id)" in content and
+        "context_menu_cursor_range(&text, cursor_range, previous_cursor_range)" in content and
+        "right_click_keeps_the_previously_highlighted_rename_range" in content,
+        "Rename right-click does not retain a highlighted character range for Cut/Copy")
+require("ctx.egui_wants_keyboard_input()" in app and
+        "let rename_active = self.tabs.get(self.active).is_some_and(|tab| tab.rename.is_some())" in app and
+        "self.text_input_focused || rename_active || ctx.egui_wants_keyboard_input()" in app,
+        "App-level file shortcuts are not suppressed while the rename TextEdit owns input")
+require("fn text_editor_owns_shortcuts" in main_rs and
+        "fn file_paste_is_allowed" in main_rs and
+        "rename_editor_owns_clipboard_shortcuts_even_when_focus_latch_is_stale" in main_rs and
+        "ctx.egui_wants_keyboard_input()" in main_rs and
+        "let wants_text_input = text_editor_owns_shortcuts(" in main_rs and
+        "let has_file_clipboard = file_paste_is_allowed(" in main_rs,
+        "Raw input does not prioritize rename-editor clipboard shortcuts over CF_HDROP file paste")
+require("let events = crate::events::drain(8)" in app and
+        "schedules another repaint whenever work remains queued" in app,
+        "Worker-event processing is not bounded to keep the UI responsive under large listings")
+require("pub fn sync_window_state(maximized: bool)" in windows and
+        "platform::sync_window_state(maximized)" in main_rs and
+        "else if state_changed || style_repair" in main_rs and
+        "GetWindowRect(hwnd, &mut current).is_ok()" in windows and
+        "current.left == work.left" in windows,
+        "Window-state transitions still rebuild DWM effects or reposition an already taskbar-sized HWND")
 require("let popup_fill = if window_effect_active" in theme and
         "Color32::BLACK, 0.12" in theme and "Color32::BLACK, 0.055" in theme and
         "Color32::from_rgba_unmultiplied(tone.r(), tone.g(), tone.b(), 250)" in theme and "v.window_fill = popup_fill" in theme,

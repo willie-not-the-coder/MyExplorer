@@ -1025,7 +1025,11 @@ impl App {
 
     pub fn process_events(&mut self, ctx: &egui::Context) {
         self.poll_updater(ctx);
-        let events = crate::events::drain(2000);
+        // Process a bounded number of worker messages per frame. A large
+        // directory can enqueue many 4K-entry batches; draining thousands at
+        // once steals time from input and window animation. events::drain
+        // schedules another repaint whenever work remains queued.
+        let events = crate::events::drain(8);
         for ev in events {
             match ev {
                 AppEvent::ListSnapshot { tab, req, entries } => {
@@ -2201,7 +2205,11 @@ impl App {
     // Keyboard
 
     pub fn handle_keys(&mut self, ctx: &egui::Context) {
-        let text_focus = self.text_input_focused;
+        // A rename editor owns clipboard shortcuts for its entire lifetime.
+        // The app-level file commands must not win a frame where the popup or
+        // a right-click temporarily moves focus away from the TextEdit widget.
+        let rename_active = self.tabs.get(self.active).is_some_and(|tab| tab.rename.is_some());
+        let text_focus = self.text_input_focused || rename_active || ctx.egui_wants_keyboard_input();
         let modal = self.dialog.is_some() || self.conflict.is_some();
         let sc = |m: Modifiers, k: Key| KeyboardShortcut::new(m, k);
         let consume = |s: KeyboardShortcut| {

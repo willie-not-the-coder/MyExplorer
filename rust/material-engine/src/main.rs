@@ -62,6 +62,16 @@ fn persisted_window_size(inner_rect: Option<egui::Rect>, zoom_factor: f32) -> Op
     inner_rect.map(|rect| [rect.width() * zoom_factor, rect.height() * zoom_factor])
 }
 
+/// Rename mode takes precedence over Explorer's file clipboard shortcuts,
+/// even when a context menu temporarily owns the pointer focus.
+fn text_editor_owns_shortcuts(text_focus: bool, rename_active: bool, egui_wants_input: bool) -> bool {
+    text_focus || rename_active || egui_wants_input
+}
+
+fn file_paste_is_allowed(has_file_clipboard: bool, rename_active: bool) -> bool {
+    has_file_clipboard && !rename_active
+}
+
 /// A real file clipboard uses CF_HDROP, not a text Event::Paste. Detect the
 /// physical logical shortcut so the UI can route it after current-frame focus.
 fn is_file_paste_shortcut(event: &egui::Event, has_file_clipboard: bool) -> bool {
@@ -168,7 +178,10 @@ fn capture_file_paste_events(
 
 #[cfg(test)]
 mod file_paste_shortcut_tests {
-    use super::{capture_file_paste_events, is_file_paste_shortcut, is_initial_file_paste_shortcut};
+    use super::{
+        capture_file_paste_events, file_paste_is_allowed, is_file_paste_shortcut,
+        is_initial_file_paste_shortcut, text_editor_owns_shortcuts,
+    };
     use egui::{Event, Key, Modifiers};
 
     fn ctrl_v(modifiers: Modifiers, repeat: bool) -> Event {
@@ -179,6 +192,13 @@ mod file_paste_shortcut_tests {
             repeat,
             modifiers,
         }
+    }
+
+    #[test]
+    fn rename_editor_owns_clipboard_shortcuts_even_when_focus_latch_is_stale() {
+        assert!(text_editor_owns_shortcuts(false, true, false));
+        assert!(!file_paste_is_allowed(true, true));
+        assert!(file_paste_is_allowed(true, false));
     }
 
     #[test]
@@ -348,22 +368,36 @@ impl eframe::App for Shell {
                         "Flutter Acrylic effect reapplied after viewport transition: mode={:?}, maximized={maximized}",
                         appearance.0.mode
                     ));
-                } else if self.last_appearance != Some(appearance)
-                    || self.last_window_state != Some(window_state)
-                    || !platform::custom_titlebar_ready()
-                {
+                } else {
+                    let appearance_changed = self.last_appearance != Some(appearance);
                     let state_changed = self.last_window_state != Some(window_state);
                     let style_repair = !platform::custom_titlebar_ready();
-                    platform::apply_window_effect(appearance.0, appearance.2, appearance.1, maximized);
-                    self.last_appearance = Some(appearance);
-                    self.last_window_state = Some(window_state);
-                    if style_repair {
-                        self.themed_frames = 0;
+                    if appearance_changed {
+                        // Expensive DWM/AccentPolicy work is required only
+                        // when the selected effect, color scheme or corners
+                        // actually change, not when the window is maximized.
+                        platform::apply_window_effect(appearance.0, appearance.2, appearance.1, maximized);
+                        self.last_appearance = Some(appearance);
+                        self.last_window_state = Some(window_state);
+                        startup::log(format!(
+                            "Flutter Acrylic effect applied: mode={:?}, maximized={maximized}",
+                            appearance.0.mode
+                        ));
+                    } else if state_changed || style_repair {
+                        // Window-state transitions use a narrow style/work-
+                        // area sync. The WM_GETMINMAXINFO subclass retains
+                        // taskbar-safe maximize bounds; this avoids clearing
+                        // and rebuilding the active DWM backdrop mid-animation.
+                        platform::sync_window_state(maximized);
+                        self.last_appearance = Some(appearance);
+                        self.last_window_state = Some(window_state);
+                        if style_repair {
+                            self.themed_frames = 0;
+                        }
+                        startup::log(format!(
+                            "native window state synchronized: state_changed={state_changed}, style_repair={style_repair}, maximized={maximized}"
+                        ));
                     }
-                    startup::log(format!(
-                        "Flutter Acrylic effect applied: mode={:?}, state_changed={state_changed}, style_repair={style_repair}, maximized={maximized}",
-                        appearance.0.mode
-                    ));
                 }
             }
         }
@@ -388,7 +422,9 @@ impl eframe::App for Shell {
         // and is now dispatched once, after this same fresh focus calculation.
         app.handle_keys(&ctx);
         if std::mem::take(&mut self.pending_file_paste) {
-            let can_paste = app.dialog.is_none()
+            let text_editor_active = app.text_input_focused || app.tab().rename.is_some();
+            let can_paste = !text_editor_active
+                && app.dialog.is_none()
                 && app.conflict.is_none()
                 && app.palette.is_none()
                 && app.tab().loc.target_dir().is_some();
@@ -550,10 +586,26 @@ impl eframe::App for Shell {
         }
 
         // Capture file clipboard gestures independently from egui's broad
-        // keyboard-focus hint. A CF_HDROP payload is a filesystem operation,
-        // even if a stale TextEdit focus latch remains set for this frame.
+        // keyboard-focus hint. A CF_HDROP payload remains a filesystem
+        // operation when an ordinary text-focus latch is stale; inline rename
+        // is the deliberate exception and always keeps text-editor priority.
         let text_focus_before_frame = self.app.text_input_focused;
-        let has_file_clipboard = self.app.has_current_file_clipboard();
+        let rename_active = self.app.tabs.get(self.app.active).is_some_and(|tab| tab.rename.is_some());
+        let egui_text_focus_before_frame = ctx.egui_wants_keyboard_input();
+        // Treat rename as a text editor even during the frame where a context
+        // menu temporarily owns pointer focus. This routes Ctrl+C/Ctrl+X/Ctrl+V
+        // to egui's text-edit events instead of the file-operation commands.
+        let wants_text_input = text_editor_owns_shortcuts(
+            text_focus_before_frame,
+            rename_active,
+            egui_text_focus_before_frame,
+        );
+        // Rename is an explicit text-editing mode. Do not steal Ctrl+V for a
+        // CF_HDROP file transfer while the inline name editor is active.
+        let has_file_clipboard = file_paste_is_allowed(
+            !rename_active && self.app.has_current_file_clipboard(),
+            rename_active,
+        );
         let raw_v_keydown = raw.events.iter().any(|event| matches!(
             event,
             egui::Event::Key { key: egui::Key::V, pressed: true, .. }
@@ -578,7 +630,6 @@ impl eframe::App for Shell {
                 "Ctrl+V: file paste captured; source_available={has_file_clipboard}; event_capture={captured_file_paste}; native_fallback={native_file_paste}; previous_text_focus={text_focus_before_frame}"
             ));
         }
-        let wants_text_input = text_focus_before_frame;
         let incoming_has_text_paste = events.iter().any(|event| matches!(event, egui::Event::Paste(_)));
         for ev in events {
             if let egui::Event::Key { key: egui::Key::V, pressed: true, repeat: false, modifiers, .. } = &ev {
