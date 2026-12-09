@@ -33,7 +33,7 @@ mod util;
 mod startup;
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 struct Shell {
     app: app::App,
@@ -43,10 +43,12 @@ struct Shell {
     /// A file Ctrl+V captured before egui consumes the raw input. It is
     /// dispatched once after this frame has recalculated the active text focus.
     pending_file_paste: bool,
-    /// Keep the native window hidden until two consecutive, complete themed
-    /// frames have painted and the HWND style/backdrop state is confirmed.
+    /// Keep the provisional native frame hidden until one complete themed
+    /// frame and the HWND style/backdrop state are confirmed.
     window_revealed: bool,
     themed_frames: u8,
+    /// Brief opaque cover fades away after the first correctly themed paint.
+    launch_fade_started: Option<Instant>,
     /// The initial transparent flag is already installed by ViewportBuilder.
     /// Runtime changes are deferred one frame so winit can apply the viewport
     /// command before DWM/titlebar styles are reasserted.
@@ -420,10 +422,10 @@ impl eframe::App for Shell {
         native_drag_out(app, &ctx);
         app.run_cmds(&ctx);
 
-        // Keep the native viewport hidden until the first app frame is marked
-        // complete and two consecutive frames confirm the same saved palette,
-        // window state, DWM backdrop and borderless custom-caption styles. This
-        // prevents a provisional native frame/theme from ever being exposed.
+        // Keep the native viewport hidden until one complete app frame has
+        // confirmed the saved palette, window state, DWM backdrop and borderless
+        // caption style. A short cover masks the compositor's first transition;
+        // the window becomes interactive immediately after this first frame.
         if !self.window_revealed {
             #[cfg(windows)]
             let native_ready = {
@@ -445,18 +447,38 @@ impl eframe::App for Shell {
             } else {
                 self.themed_frames = 0;
             }
-            if self.themed_frames >= 2 {
+            if self.themed_frames >= 1 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 self.window_revealed = true;
+                self.launch_fade_started = Some(Instant::now());
                 startup::log(format!(
-                    "initial window revealed after {} complete themed frames: {:?}",
-                    self.themed_frames,
+                    "initial window revealed after first confirmed themed frame: {:?}",
                     app.started.elapsed()
                 ));
             } else {
                 // A hidden viewport does not receive continuous OS paint
                 // requests. Explicitly schedule the confirmation frame.
                 ctx.request_repaint();
+            }
+        }
+
+        // A short theme-colored cover prevents any transient compositor
+        // frame from flashing through as the native window becomes visible.
+        // It fades out with an ease-out curve and does not block app startup.
+        if let Some(started) = self.launch_fade_started {
+            let duration = Duration::from_millis(140);
+            let progress = (started.elapsed().as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0);
+            if progress >= 1.0 {
+                self.launch_fade_started = None;
+            } else {
+                let alpha = ((1.0 - progress).powi(3) * 255.0).round() as u8;
+                let cover = app.pal.surface;
+                let color = egui::Color32::from_rgba_unmultiplied(
+                    cover.r(), cover.g(), cover.b(), alpha,
+                );
+                let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("launch-fade-cover"));
+                ctx.layer_painter(layer).rect_filled(ctx.content_rect(), 0.0, color);
+                ctx.request_repaint_after(Duration::from_millis(16));
             }
         }
 
@@ -820,6 +842,7 @@ fn main() -> eframe::Result {
                 pending_file_paste: false,
                 window_revealed: false,
                 themed_frames: 0,
+                launch_fade_started: None,
                 viewport_transparent: transparent_window,
                 native_appearance_pending: false,
                 last_window_state: None,

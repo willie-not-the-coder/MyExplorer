@@ -1,20 +1,11 @@
-# MyExplorer build status — Patch21
+# Build status — Patch22
 
-Patch21 is based on the exact Patch20 source archive that the user reports compiled successfully. It preserves the Windows file Ctrl+V path, hidden-first-frame startup, custom titlebar, Patch10 ribbon styling, drag/drop and file operations.
+- Source baseline: MyExplorer Patch21.
+- Appearance has independent Dark and Light profiles with Disabled, Solid, Colors, Transparent, Aero and Acrylic. Solid is Flutter Acrylic's native state 1 with the donor's original Dark/Light tints; Colors keeps the custom sRGBA picker. Patch21's prior Solid selections migrate to Colors once.
+- Borderless maximize uses the current monitor's work area (`rcWork`) in `WM_GETMINMAXINFO`, with a correction pass for a window already maximized before subclass installation. This is intended to keep the taskbar visible.
+- Startup reveal waits for one confirmed themed frame, then fades a theme-colored cover over 140 ms.
+- Rename TextEdit has its own right-click Cut/Copy/Paste/Select all menu; the active row yields pointer input to the editor, and background context menus are disabled during rename.
+- Popup windows use a theme-aware, darkened 98%-opaque fill, while the root client surface remains transparent for glass effects.
+- `python3 scripts/verify-source.py` passes 252 static integrity checks.
 
-## Patch21 changes
-
-- F11 now uses a borderless work-area maximize instead of monitor fullscreen; the Windows taskbar remains visible.
-- Replaced the old Material/Glass/Color transparency port with two independent effect profiles (Dark mode and Light mode).
-- Each profile contains exactly Disabled, Solid, Transparent, Aero and Acrylic. Solid stores a user-selected sRGBA color.
-- Adapted the Windows behavior of `flutter_acrylic.zip` into the native Rust/Win32 HWND backend without adding Flutter/Dart or another Cargo dependency.
-- Removed the old `material.rs`, `legacy_material_engine.rs`, per-surface opacity/tint settings and UI controls. Mica and Tabbed are excluded.
-- Existing Patch20 material settings are migrated to the nearest effect without overwriting existing Dark/Light profiles.
-
-## Static verification
-
-`scripts/verify-source.py` passes **245 static integrity checks**. Python verifier syntax and Cargo manifest parsing pass. Patch20 baseline application/reproduction, source ZIP CRC and SHA-256 checks pass.
-
-## Build limitation
-
-This preparation environment has no Cargo, rustc, rustfmt, PowerShell or Windows GNU/UCRT toolchain. Patch21 has not been compiled or run here. Use `.github/workflows/build.yml` on Windows x64 to compile and execute the full Rust test suite. Validate the five effects and taskbar-safe F11 behavior on Windows 10/11 hardware.
+This preparation environment does not provide Cargo, rustc or a Windows runtime. Patch22 is not compiled or runtime-tested here. Run the Windows x64 GitHub Actions build and the manual validation checklist in `PATCH22-VERIFICATION.md` before release.

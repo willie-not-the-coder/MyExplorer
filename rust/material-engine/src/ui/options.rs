@@ -623,9 +623,9 @@ fn window_effect_profile(
                 }
             });
     });
-    if profile.mode == WindowEffectMode::Solid {
+    if profile.mode == WindowEffectMode::Colors {
         ui.horizontal(|ui| {
-            ui.label(t("Solid color"));
+            ui.label(t("Colors"));
             let [r, g, b, a] = profile.solid_color;
             let mut color = Color32::from_rgba_unmultiplied(r, g, b, a);
             if ui.color_edit_button_srgba(&mut color).changed() {
@@ -727,7 +727,7 @@ fn appearance(app: &mut App, ui: &mut Ui) {
             group(ui, t("Window effects"));
             window_effect_profile(ui, t("Dark mode"), "myexplorer-dark-window-effect", &mut app.s.dark_window_effect);
             window_effect_profile(ui, t("Light mode"), "myexplorer-light-window-effect", &mut app.s.light_window_effect);
-            note(ui, t("Window effects are based on Flutter Acrylic: Disabled, Solid, Transparent, Aero and Acrylic. Solid uses the selected color. Acrylic uses the native Windows acrylic effect where supported (Windows 10 version 1803 or later); older systems fall back to Aero. Effects apply only to the MyExplorer window. Mica and Tabbed are not included."));
+            note(ui, t("Window effects are based on Flutter Acrylic: Disabled, Solid, Colors, Transparent, Aero and Acrylic. Solid restores the plugin's native gradient effect with the original Dark/Light tint; Colors keeps MyExplorer's custom color picker. Acrylic uses the native Windows acrylic effect where supported (Windows 10 version 1803 or later); older systems fall back to Aero. Effects apply only to the MyExplorer window. Mica and Tabbed are not included."));
         }
         _ => {
             use crate::settings::FontFamilyChoice;

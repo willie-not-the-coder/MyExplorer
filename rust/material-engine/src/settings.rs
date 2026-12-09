@@ -60,22 +60,30 @@ pub enum CornerStyle {
 }
 
 /// Window effects adapted from the uploaded `flutter_acrylic` Windows plugin.
-/// Mica and Tabbed are intentionally not exposed: the requested effect set is
-/// the five stable AccentPolicy choices supported by the donor implementation.
+/// `Colors` preserves MyExplorer's custom-color option, while `Solid` is the
+/// plugin's native ACCENT_ENABLE_GRADIENT mode with its theme tint. Mica and
+/// Tabbed remain excluded.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WindowEffectMode {
     #[default]
     Disabled,
     Solid,
+    Colors,
     Transparent,
     Aero,
     Acrylic,
 }
 
+/// Default flutter_acrylic tint colors from its Windows example, in sRGBA order.
+pub fn flutter_acrylic_tint(dark: bool) -> [u8; 4] {
+    if dark { [34, 34, 34, 204] } else { [221, 221, 221, 34] }
+}
+
 impl WindowEffectMode {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Disabled,
         Self::Solid,
+        Self::Colors,
         Self::Transparent,
         Self::Aero,
         Self::Acrylic,
@@ -85,6 +93,7 @@ impl WindowEffectMode {
         match self {
             Self::Disabled => "Disabled",
             Self::Solid => "Solid",
+            Self::Colors => "Colors",
             Self::Transparent => "Transparent",
             Self::Aero => "Aero",
             Self::Acrylic => "Acrylic",
@@ -103,7 +112,7 @@ impl WindowEffectMode {
     pub fn accent_policy_state(self, windows_build: u32) -> i32 {
         match self {
             Self::Disabled => 0,
-            Self::Solid => 1,
+            Self::Solid | Self::Colors => 1,
             Self::Transparent => 2,
             Self::Aero => 3,
             Self::Acrylic if windows_build >= 17_134 => 4,
@@ -126,14 +135,15 @@ pub fn unpremultiply_rgba(color: [u8; 4]) -> [u8; 4] {
     [unpremultiply(r), unpremultiply(g), unpremultiply(b), a]
 }
 
-/// One appearance profile for either Dark mode or Light mode. The custom
-/// color is used by Solid; Aero/Acrylic use the neutral per-theme tint recipe
-/// from flutter_acrylic's example.
+/// One appearance profile for either Dark mode or Light mode. `Colors` uses
+/// the saved custom color; the other enabled modes use flutter_acrylic's
+/// original per-theme tint recipe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowEffectSettings {
     pub mode: WindowEffectMode,
-    /// sRGBA bytes (red, green, blue, alpha) for the Solid effect.
+    /// sRGBA bytes (red, green, blue, alpha) for the custom Colors effect.
+    /// Kept under the existing `solid_color` JSON key for settings compatibility.
     pub solid_color: [u8; 4],
 }
 
@@ -258,6 +268,9 @@ pub struct Settings {
     /// Independent Flutter-Acrylic-compatible profiles for each OS theme.
     pub dark_window_effect: WindowEffectSettings,
     pub light_window_effect: WindowEffectSettings,
+    /// Versioned separately so Patch21's old Solid=custom-color choice can
+    /// migrate to Colors without rewriting the Flutter plugin's Solid mode.
+    pub window_effects_version: u8,
     pub restore_tabs: bool,
     pub favorites: Vec<Favorite>,
     pub fav_bar: bool,
@@ -360,6 +373,7 @@ impl Default for Settings {
                 mode: WindowEffectMode::Disabled,
                 solid_color: [244, 246, 250, 255],
             },
+            window_effects_version: 2,
             restore_tabs: true,
             favorites: Vec::new(),
             fav_bar: true,
@@ -427,7 +441,7 @@ fn migrate_legacy_material_settings(
     let mode = match old_mode {
         "Glass" => WindowEffectMode::Aero,
         "Acrylic" => WindowEffectMode::Acrylic,
-        "Color" => WindowEffectMode::Solid,
+        "Color" => WindowEffectMode::Colors,
         "Solid" => WindowEffectMode::Disabled,
         _ => return false,
     };
@@ -437,10 +451,38 @@ fn migrate_legacy_material_settings(
     };
     settings.dark_window_effect.mode = mode;
     settings.light_window_effect.mode = mode;
-    if mode == WindowEffectMode::Solid {
+    if mode == WindowEffectMode::Colors {
         settings.dark_window_effect.solid_color = accent_color;
         settings.light_window_effect.solid_color = accent_color;
     }
+    true
+}
+
+/// Patch21 called the custom-color state `Solid`. Patch22 restores the
+/// plugin's native `Solid` state and moves the old saved choice to `Colors`.
+/// The version field prevents a Patch22 Solid selection being migrated again.
+fn migrate_patch21_solid_to_colors(json: &mut serde_json::Value) -> bool {
+    let Some(object) = json.as_object_mut() else { return false };
+    let has_profiles = object.contains_key("dark_window_effect")
+        || object.contains_key("light_window_effect");
+    if !has_profiles {
+        return false;
+    }
+    let version = object
+        .get("window_effects_version")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(1);
+    if version >= 2 {
+        return false;
+    }
+    for key in ["dark_window_effect", "light_window_effect"] {
+        if let Some(profile) = object.get_mut(key).and_then(serde_json::Value::as_object_mut) {
+            if profile.get("mode").and_then(serde_json::Value::as_str) == Some("Solid") {
+                profile.insert("mode".to_owned(), serde_json::Value::String("Colors".to_owned()));
+            }
+        }
+    }
+    object.insert("window_effects_version".to_owned(), serde_json::Value::from(2));
     true
 }
 
@@ -452,14 +494,24 @@ impl Settings {
 
     pub fn load() -> Settings {
         let raw = crate::db::get_setting(KEY);
-        let legacy_json = raw.as_ref().and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+        let mut raw_json = raw.as_ref().and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+        let patch21_migrated = raw_json.as_mut().is_some_and(migrate_patch21_solid_to_colors);
         let mut settings = raw
-            .and_then(|text| serde_json::from_str(&text).ok())
+            .and_then(|text| {
+                let value = if patch21_migrated {
+                    raw_json.as_ref().and_then(|json| serde_json::to_string(json).ok()).unwrap_or(text)
+                } else {
+                    text
+                };
+                serde_json::from_str(&value).ok()
+            })
             .unwrap_or_default();
-        if migrate_legacy_material_settings(&mut settings, legacy_json.as_ref()) {
+        let legacy_migrated = migrate_legacy_material_settings(&mut settings, raw_json.as_ref());
+        if patch21_migrated || legacy_migrated {
+            settings.window_effects_version = 2;
             settings.save();
             crate::startup::log(
-                "appearance migration: converted the previous material selection to the Flutter Acrylic effect profiles",
+                "appearance migration: restored Flutter Acrylic Solid and retained Patch21 custom colors as Colors",
             );
         }
         settings
@@ -600,11 +652,17 @@ mod window_effect_migration_tests {
     }
 
     #[test]
+    fn flutter_acrylic_dark_and_light_tints_match_the_donor_example() {
+        assert_eq!(flutter_acrylic_tint(true), [34, 34, 34, 204]);
+        assert_eq!(flutter_acrylic_tint(false), [221, 221, 221, 34]);
+    }
+
+    #[test]
     fn old_glass_and_acrylic_profiles_map_to_flutter_effects() {
         for (old, expected) in [
             ("Glass", WindowEffectMode::Aero),
             ("Acrylic", WindowEffectMode::Acrylic),
-            ("Color", WindowEffectMode::Solid),
+            ("Color", WindowEffectMode::Colors),
             ("Solid", WindowEffectMode::Disabled),
         ] {
             let old_json = serde_json::json!({"material": old});
@@ -631,6 +689,30 @@ mod window_effect_migration_tests {
     }
 
     #[test]
+    fn patch21_solid_profiles_migrate_to_colors_once() {
+        let mut json = serde_json::json!({
+            "dark_window_effect": {"mode": "Solid", "solid_color": [12, 34, 56, 255]},
+            "light_window_effect": {"mode": "Acrylic", "solid_color": [220, 220, 220, 40]}
+        });
+        assert!(migrate_patch21_solid_to_colors(&mut json));
+        assert_eq!(json["dark_window_effect"]["mode"], "Colors");
+        assert_eq!(json["light_window_effect"]["mode"], "Acrylic");
+        assert_eq!(json["window_effects_version"], 2);
+        assert!(!migrate_patch21_solid_to_colors(&mut json));
+    }
+
+    #[test]
+    fn patch22_native_solid_selection_is_not_migrated() {
+        let mut json = serde_json::json!({
+            "window_effects_version": 2,
+            "dark_window_effect": {"mode": "Solid", "solid_color": [34, 34, 34, 204]},
+            "light_window_effect": {"mode": "Colors", "solid_color": [20, 30, 40, 255]}
+        });
+        assert!(!migrate_patch21_solid_to_colors(&mut json));
+        assert_eq!(json["dark_window_effect"]["mode"], "Solid");
+    }
+
+    #[test]
     fn settings_choose_profile_for_active_theme() {
         let mut settings = Settings::default();
         settings.dark_window_effect.mode = WindowEffectMode::Acrylic;
@@ -640,9 +722,10 @@ mod window_effect_migration_tests {
     }
 
     #[test]
-    fn flutter_acrylic_effect_modes_match_the_five_windows_accent_states() {
+    fn flutter_acrylic_solid_and_colors_match_native_accent_state_one() {
         assert_eq!(WindowEffectMode::Disabled.accent_policy_state(26_100), 0);
         assert_eq!(WindowEffectMode::Solid.accent_policy_state(26_100), 1);
+        assert_eq!(WindowEffectMode::Colors.accent_policy_state(26_100), 1);
         assert_eq!(WindowEffectMode::Transparent.accent_policy_state(26_100), 2);
         assert_eq!(WindowEffectMode::Aero.accent_policy_state(26_100), 3);
         assert_eq!(WindowEffectMode::Acrylic.accent_policy_state(22_000), 4);

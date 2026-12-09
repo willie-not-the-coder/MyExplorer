@@ -198,8 +198,8 @@ require("ThemePref::Default" in options and "ThemePref::Light" in options and "T
         "Default / Light / Dark explicit theme choices are missing")
 require("CornerStyle::Default" in options and "CornerStyle::Rounded" in options and "CornerStyle::Square" in options,
         "Default / Rounded / Square corner selectors are missing")
-require("WindowEffectMode::ALL" in options and all(mode in options for mode in ("Disabled", "Solid", "Transparent", "Aero", "Acrylic")),
-        "Disabled / Solid / Transparent / Aero / Acrylic window effect choices are missing")
+require("WindowEffectMode::ALL" in options and all(mode in options for mode in ("Disabled", "Solid", "Colors", "Transparent", "Aero", "Acrylic")),
+        "Disabled / Solid / Colors / Transparent / Aero / Acrylic window effect choices are missing")
 require("text_rendering(app, ui)" in options and "MyExplorer — Documents and Downloads" in options,
         "Fonts page does not expose rendering settings and a visible sample")
 require("FontFamilyChoice::ALL" in options and "font_family" in settings and "font_family" in app,
@@ -265,10 +265,10 @@ require(not (ROOT / "rust/material-engine/src/material.rs").exists() and
         "mod material;" not in main_rs,
         "Previous Rust material-engine implementation or helper file is still present")
 require("pub enum WindowEffectMode" in settings and
-        all(mode in settings for mode in ("Disabled", "Solid", "Transparent", "Aero", "Acrylic")) and
+        all(mode in settings for mode in ("Disabled", "Solid", "Colors", "Transparent", "Aero", "Acrylic")) and
         "dark_window_effect" in options and "light_window_effect" in options and
         "WindowEffectMode::Mica" not in options and "WindowEffectMode::Tabbed" not in options,
-        "Appearance does not expose the five requested modes with separate Dark/Light profiles")
+        "Appearance does not expose the six requested modes with separate Dark/Light profiles")
 require("SetWindowCompositionAttribute" in windows and "GetProcAddress" in windows and
         "attribute: 19" in windows and "MAIN_HWND.load(Ordering::Relaxed)" in windows and
         "flutter_acrylic effect apply: HWND=0x" in windows,
@@ -321,12 +321,13 @@ require("window_handle_set" in main_rs and "window handle initialized" in main_r
 require("self.last_appearance != Some(appearance)" in main_rs and
         "with_visible(false)" in main_rs and
         "ViewportCommand::Visible(true)" in main_rs and
-        "self.window_revealed" in main_rs and "self.themed_frames >= 2" in main_rs and
+        "self.window_revealed" in main_rs and "self.themed_frames >= 1" in main_rs and
+        "launch_fade_started" in main_rs and "launch-fade-cover" in main_rs and
         "app.first_frame_done" in main_rs and
         "platform::custom_titlebar_ready()" in main_rs and
         main_rs.index("platform::apply_window_effect(") < main_rs.index("ui::root(app, ui)") and
         "app.first_frame_done && self.last_appearance" not in main_rs,
-        "The default native frame can still flash before two complete themed MyExplorer frames")
+        "The native frame is not held until a themed confirmation and then faded in")
 require("with_transparent(transparent_window)" in main_rs and
         "initial_effect.mode != settings::WindowEffectMode::Disabled" in main_rs and
         "platform::apply_window_effect(" in main_rs,
@@ -706,10 +707,11 @@ require("MAIN_HWND" in windows and "DWMWINDOWATTRIBUTE(38)" in windows and
         "Flutter Acrylic effect is not scoped to MyExplorer or the window surface remains opaque")
 require(".with_visible(false)" in main_rs and
         "ViewportCommand::Visible(true)" in main_rs and
-        "initial window revealed after {} complete themed frames" in main_rs and
-        "self.themed_frames >= 2" in main_rs and
-        "cc.egui_ctx.request_repaint()" in main_rs,
-        "Startup viewport is not held hidden through two complete themed frames")
+        "initial window revealed after first confirmed themed frame" in main_rs and
+        "self.themed_frames >= 1" in main_rs and
+        "launch_fade_started" in main_rs and "Duration::from_millis(140)" in main_rs and
+        "launch-fade-cover" in main_rs and "cc.egui_ctx.request_repaint()" in main_rs,
+        "Startup viewport does not use the one-frame verified reveal and smooth launch fade")
 
 # Patch20/21: taskbar-safe F11 maximize and Flutter Acrylic replacement.
 require("last_window_state: Option<bool>" in main_rs and
@@ -729,21 +731,21 @@ require("SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIV
         "ViewportCommand::Decorations(false)" in main_rs and
         "consume(sc(alt, Key::F4))" in app,
         "Borderless custom titlebar does not clear native controls or preserve Alt+F4")
-require("pub const ALL: [Self; 5]" in settings and
+require("pub const ALL: [Self; 6]" in settings and
         "pub dark_window_effect: WindowEffectSettings" in settings and
         "pub light_window_effect: WindowEffectSettings" in settings and
         'window_effect_profile(ui, t("Dark mode")' in options and
         'window_effect_profile(ui, t("Light mode")' in options,
-        "Separate Dark/Light effect profiles or the requested five options are missing")
+        "Separate Dark/Light effect profiles or the requested six options are missing")
 require("unpremultiply_rgba" in settings and
         "solid_color_is_unpremultiplied_before_persistence" in settings and
         "unpremultiply_rgba([" in options,
-        "Solid custom color is not persisted with the correct unpremultiplied sRGBA channels")
+        "Colors custom tint is not persisted with the correct unpremultiplied sRGBA channels")
 require("fn accent_policy_state" in settings and
         "Acrylic if windows_build >= 17_134" in settings and
         "uses_modern_dwm_acrylic" in settings and
         "WindowEffectMode::ALL" in options,
-        "Flutter Acrylic Windows-build fallbacks or five effect choices are incomplete")
+        "Flutter Acrylic Windows-build fallbacks or six effect choices are incomplete")
 require("pub fn window_effect(&self, dark: bool)" in settings and
         "settings_choose_profile_for_active_theme" in settings and
         "existing_new_dark_and_light_profiles_are_never_overwritten" in settings,
@@ -773,12 +775,49 @@ require("theme::apply_window_effect_surfaces(&mut self.pal, window_effect_active
         "window_effect_active" in theme,
         "Root client and window surfaces do not reveal the native effect")
 require("Flutter Acrylic" in options and "Mica and Tabbed are not included" in options and
-        "Solid uses the selected color" in options,
-        "Appearance help text does not describe the Flutter Acrylic options or excluded modes")
+        "Solid restores the plugin's native gradient effect" in options and
+        "Colors keeps MyExplorer's custom color picker" in options,
+        "Appearance help text does not distinguish native Solid from the custom Colors profile")
 require(not any(name in cargo_text for name in ("flutter", "dart", "mica")) and
         not (ROOT / "flutter_acrylic").exists() and
         not (ROOT / "pubspec.yaml").exists(),
         "Flutter/Dart plugin runtime files were copied into the native Rust application")
+# Patch22: exact Flutter Solid tint, safe maximize work-area handling, editable rename menu and popup legibility.
+require("pub fn flutter_acrylic_tint(dark: bool) -> [u8; 4]" in settings and
+        "[34, 34, 34, 204]" in settings and "[221, 221, 221, 34]" in settings and
+        "flutter_acrylic_dark_and_light_tints_match_the_donor_example" in settings,
+        "Original Flutter Acrylic Solid tint values are missing for Dark/Light profiles")
+require("WindowEffectMode::Colors => solid" in windows and
+        "WindowEffectMode::Solid" in windows and "| crate::settings::WindowEffectMode::Transparent" in windows and
+        "let neutral_tint = crate::settings::flutter_acrylic_tint(dark)" in windows,
+        "Native Solid and custom Colors do not use their separate tint paths")
+require("fn migrate_patch21_solid_to_colors" in settings and
+        "window_effects_version" in settings and
+        "patch21_solid_profiles_migrate_to_colors_once" in settings and
+        "patch22_native_solid_selection_is_not_migrated" in settings,
+        "Patch21 custom Solid preferences are not migrated safely to Colors exactly once")
+require("SetWindowSubclass" in windows and "DefSubclassProc" in windows and
+        "return windows::Win32::Foundation::LRESULT(0)" in windows and
+        "WM_GETMINMAXINFO" in windows and "GetMonitorInfoW" in windows and
+        "MonitorFromWindow" in windows and "info.rcWork" in windows and
+        "ptMaxPosition" in windows and "ptMaxSize" in windows and
+        "let result = DefSubclassProc(hwnd, message, wparam, lparam)" in windows and
+        "apply_maximized_work_area(hwnd)" in windows,
+        "Borderless maximize does not use monitor work-area bounds to preserve the taskbar")
+require("app.tabs[ti].rename.as_ref().is_some_and(|rename| rename.idx == idx)" in content and
+        "rename_selection_uses_character_ranges_and_utf8_byte_offsets" in content,
+        "The active rename row can still compete with the editor or UTF-8 cursor offsets are untested")
+require("fn char_to_byte_index" in content and "fn selected_char_bounds" in content and
+        "resp.context_menu(|menu|" in content and
+        "t(\"Cut\")" in content and "t(\"Copy\")" in content and
+        "t(\"Paste\")" in content and "t(\"Select all\")" in content and
+        "its own response must" in content and "if !rename_active" in content,
+        "Rename editor does not own its text context menu or suppress competing file/background input")
+require("let popup_fill = if window_effect_active" in theme and
+        "Color32::BLACK, 0.12" in theme and "Color32::BLACK, 0.055" in theme and
+        "Color32::from_rgba_unmultiplied(tone.r(), tone.g(), tone.b(), 250)" in theme and "v.window_fill = popup_fill" in theme,
+        "Effect-mode context menus do not use a darkened, near-opaque theme popup surface")
+
 titlebar_rs = read("rust/material-engine/src/ui/titlebar.rs")
 require("painter.rect_filled(r, radius, p.bg)" in titlebar_rs and
         "color.unwrap_or(p.on_surface_variant)" in titlebar_rs and

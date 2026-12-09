@@ -342,10 +342,23 @@ pub fn apply(
     v.dark_mode = p.dark;
     v.override_text_color = None;
     // Flutter-Acrylic acts on the HWND background. Keep the app's root panels
-    // clear only while one of the five native window effects is selected;
+    // clear only while one of the six native window effects is selected;
     // normal Disabled mode retains the full Material 3 surfaces.
     v.panel_fill = if window_effect_active { Color32::TRANSPARENT } else { p.window_surface };
-    v.window_fill = if window_effect_active { Color32::TRANSPARENT } else { p.surface_container };
+    // Menus and popups sit above the native glass/acrylic surface. Keep them
+    // almost opaque and slightly darker than the regular palette so item text
+    // stays legible without changing the transparent root client area.
+    let popup_fill = if window_effect_active {
+        let tone = if p.dark {
+            blend(p.surface_container, Color32::BLACK, 0.12)
+        } else {
+            blend(p.surface_container, Color32::BLACK, 0.055)
+        };
+        Color32::from_rgba_unmultiplied(tone.r(), tone.g(), tone.b(), 250)
+    } else {
+        p.surface_container
+    };
+    v.window_fill = popup_fill;
     v.window_stroke = Stroke::new(1.0, p.outline_variant.gamma_multiply(0.6));
     v.window_corner_radius = CornerRadius::same(corner_radius(corner_style, 20));
     v.menu_corner_radius = CornerRadius::same(corner_radius(corner_style, 14));

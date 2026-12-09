@@ -758,6 +758,97 @@ pub fn semibold_font_candidates(choice: crate::settings::FontFamilyChoice) -> Ve
 
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 
+/// Correct the native maximize rectangle for a borderless window. Removing
+/// WS_CAPTION also removes the default non-client work-area adjustment, so
+/// Windows otherwise maximizes to rcMonitor and covers the taskbar.
+unsafe extern "system" fn main_window_work_area_subclass(
+    hwnd: HWND,
+    message: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+    _subclass_id: usize,
+    _reference_data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{MINMAXINFO, WM_GETMINMAXINFO};
+    use windows::Win32::UI::Shell::DefSubclassProc;
+
+    // Let the original window procedure initialize its tracking values first,
+    // then override only the maximized rectangle. Editing before forwarding
+    // would allow the previous procedure to replace our work-area dimensions.
+    let result = DefSubclassProc(hwnd, message, wparam, lparam);
+    if message == WM_GETMINMAXINFO && lparam.0 != 0 {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            let work = info.rcWork;
+            let full = info.rcMonitor;
+            let max_info = &mut *(lparam.0 as *mut MINMAXINFO);
+            max_info.ptMaxPosition = POINT {
+                x: work.left - full.left,
+                y: work.top - full.top,
+            };
+            max_info.ptMaxSize = POINT {
+                x: work.right - work.left,
+                y: work.bottom - work.top,
+            };
+            // This message is fully handled; preserve every other subclass
+            // message through DefSubclassProc above.
+            return windows::Win32::Foundation::LRESULT(0);
+        }
+    }
+
+    result
+}
+
+fn install_main_window_work_area_subclass(hwnd: HWND) {
+    use windows::Win32::UI::Shell::SetWindowSubclass;
+    const SUBCLASS_ID: usize = 0x4D45_5850; // "MEXP"
+    let installed = unsafe { SetWindowSubclass(hwnd, Some(main_window_work_area_subclass), SUBCLASS_ID, 0).as_bool() };
+    if installed {
+        crate::startup::log("borderless maximize work-area subclass installed");
+    } else {
+        crate::startup::log("borderless maximize work-area subclass installation failed");
+    }
+}
+
+fn apply_maximized_work_area(hwnd: HWND) {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsZoomed, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+    };
+    unsafe {
+        if !IsZoomed(hwnd).as_bool() {
+            return;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return;
+        }
+        let work = info.rcWork;
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            work.left,
+            work.top,
+            work.right - work.left,
+            work.bottom - work.top,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
 pub fn set_main_window(hwnd: isize) {
     MAIN_HWND.store(hwnd, Ordering::Relaxed);
     // Borderless window: ask DWM for Windows 11 rounded corners and the
@@ -765,6 +856,7 @@ pub fn set_main_window(hwnd: isize) {
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
     let h = HWND(hwnd as *mut core::ffi::c_void);
     enforce_custom_titlebar(h);
+    install_main_window_work_area_subclass(h);
     unsafe {
         // Native corner preferences are supported on Windows 11 and later.
         if windows_build_number() >= 22_000 {
@@ -797,8 +889,9 @@ pub fn custom_titlebar_ready() -> bool {
 
 /// Apply the Windows effects offered by flutter_acrylic to MyExplorer's HWND.
 /// This is a native Rust/Win32 adaptation of the plugin's Windows backend:
-/// Disabled=0, Solid=1, Transparent=2, Aero=3, Acrylic=4. Mica and Tabbed
-/// are intentionally not supported. Newer Windows 11 builds use the same
+/// Disabled=0, Solid=1, Transparent=2, Aero=3, Acrylic=4. The separate
+/// Colors mode uses the same state 1 with a user-selected tint. Mica and
+/// Tabbed are intentionally not supported. Newer Windows 11 builds use the same
 /// Desktop Acrylic DWM path as flutter_acrylic; older builds use AccentPolicy.
 pub fn apply_window_effect(
     effect: crate::settings::WindowEffectSettings,
@@ -829,11 +922,17 @@ pub fn apply_window_effect(
 
     // flutter_acrylic encodes GradientColor as AABBGGRR, not ARGB.
     let solid = effect.solid_color;
-    let neutral_tint = if dark { [34u8, 34u8, 34u8, 204u8] } else { [221u8, 221u8, 221u8, 34u8] };
+    let neutral_tint = crate::settings::flutter_acrylic_tint(dark);
     let color = match mode {
-        crate::settings::WindowEffectMode::Solid => solid,
-        crate::settings::WindowEffectMode::Aero | crate::settings::WindowEffectMode::Acrylic => neutral_tint,
-        crate::settings::WindowEffectMode::Disabled | crate::settings::WindowEffectMode::Transparent => [0, 0, 0, 0],
+        crate::settings::WindowEffectMode::Disabled => [0, 0, 0, 0],
+        crate::settings::WindowEffectMode::Colors => solid,
+        // The donor plugin passes the theme tint for every native effect.
+        // In particular Solid is ACCENT_ENABLE_GRADIENT (state 1), not the
+        // custom-color picker; Transparent also retains its configured tint.
+        crate::settings::WindowEffectMode::Solid
+        | crate::settings::WindowEffectMode::Transparent
+        | crate::settings::WindowEffectMode::Aero
+        | crate::settings::WindowEffectMode::Acrylic => neutral_tint,
     };
     let gradient_color = ((color[3] as u32) << 24)
         | ((color[2] as u32) << 16)
@@ -986,6 +1085,11 @@ pub fn apply_window_effect(
     // Reassert MyExplorer's custom client-drawn titlebar after every effect
     // pass; the Flutter plugin's HWND-level composition does not own caption UI.
     enforce_custom_titlebar(hwnd);
+    if maximized {
+        // Correct a maximized viewport that was created before the subclass
+        // was attached, and reassert the current monitor's taskbar-safe bounds.
+        apply_maximized_work_area(hwnd);
+    }
 }
 
 pub fn send_to_bluetooth(_paths: &[PathBuf]) -> Result<(), String> {
