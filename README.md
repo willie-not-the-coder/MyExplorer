@@ -1,9 +1,10 @@
 # MyExplorer
 
-| ![](image.png) | ![](image.png) |
-| --- | --- |
-|  |  |
-| ![](image.png) | ![](image.png) |
+<img width="1063" height="643" alt="1" src="https://github.com/user-attachments/assets/3580aa1f-1ca0-468d-b637-426f46c27ad6" />
+<img width="1063" height="643" alt="2" src="https://github.com/user-attachments/assets/0a9f6382-eba1-4634-bc1f-ca75b8fd714c" />
+<img width="1063" height="641" alt="3" src="https://github.com/user-attachments/assets/cd40d761-5ff8-492a-b152-f815d2f92d4e" />
+<img width="1063" height="640" alt="4" src="https://github.com/user-attachments/assets/85cd4098-1ffb-49c5-8c42-679e7cb1a95e" />
+
 
 **MyExplorer is a modern, tabbed file manager for 64-bit Windows.** Built with Rust and egui, it combines an Explorer-style workflow with a Material-inspired interface, fast indexed search, flexible file operations, archive tools, dual-pane browsing, and configurable native Windows window effects.
 
