@@ -756,8 +756,12 @@ fn char_to_byte_index(text: &str, char_index: usize) -> usize {
 
 fn selected_char_bounds(text: &str, range: Option<CCursorRange>) -> Option<(usize, usize)> {
     let range = range?;
-    let a = range.primary.index.min(text.chars().count());
-    let b = range.secondary.index.min(text.chars().count());
+    // egui 0.36 stores cursor positions as CharIndex. Convert explicitly
+    // before doing usize bounds checks and byte-offset calculations.
+    let a: usize = range.primary.index.into();
+    let b: usize = range.secondary.index.into();
+    let a = a.min(text.chars().count());
+    let b = b.min(text.chars().count());
     let (start, end) = if a <= b { (a, b) } else { (b, a) };
     (start < end).then_some((start, end))
 }
@@ -838,7 +842,10 @@ fn rename_editor(app: &mut App, ui: &mut Ui, rect: Rect, multiline: bool) {
             if let Some(paste) = clipboard_text {
                 let selection = selected_char_bounds(&text, cursor_range);
                 let (start, end) = selection.unwrap_or_else(|| {
-                    let cursor = cursor_range.map_or(text.chars().count(), |range| range.primary.index);
+                    let cursor = cursor_range.map_or(text.chars().count(), |range| {
+                        let cursor: usize = range.primary.index.into();
+                        cursor
+                    });
                     (cursor.min(text.chars().count()), cursor.min(text.chars().count()))
                 });
                 let from = char_to_byte_index(&text, start);
