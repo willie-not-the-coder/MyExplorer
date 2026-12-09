@@ -900,6 +900,10 @@ impl App {
                 self.dialog = Some(self.make_props(vec![e.path.clone()], Some(e)));
                 return;
             }
+            if !e.is_virtual() && !e.is_dir && self.should_open_with_winrar(&e.path) {
+                self.open_file(&e.path);
+                continue;
+            }
             let target = if e.is_virtual() {
                 match &self.tabs[ti].loc {
                     Location::Archive { archive, inner } => {
@@ -947,8 +951,21 @@ impl App {
         }
     }
 
+    fn should_open_with_winrar(&self, path: &Path) -> bool {
+        cfg!(windows)
+            && self.s.system_icons
+            && self.s.open_archives_with_winrar
+            && path.is_file()
+            && crate::archive::is_winrar_supported_archive(path)
+    }
+
     pub fn open_file(&mut self, path: &Path) {
-        match crate::platform::open_path(path) {
+        let result = if self.should_open_with_winrar(path) {
+            crate::platform::open_with_winrar(path)
+        } else {
+            crate::platform::open_path(path)
+        };
+        match result {
             Ok(()) => {
                 db::send(db::DbCmd::AddRecent {
                     path: path.to_string_lossy().into_owned(),
@@ -1437,7 +1454,9 @@ impl App {
                 self.open_entries(ti, idxs, new_tab);
             }
             Cmd::OpenPath(p) => {
-                if let Some((archive, inner)) = crate::archive::split_virtual(&p) {
+                if self.should_open_with_winrar(&p) {
+                    self.open_file(&p);
+                } else if let Some((archive, inner)) = crate::archive::split_virtual(&p) {
                     let parent = inner.rsplit_once('/').map(|(a, _)| a.to_string()).unwrap_or_default();
                     self.navigate(ti, Location::Archive { archive, inner: parent }, true);
                     self.tabs[ti].select_after_load = vec![p];
@@ -1566,6 +1585,7 @@ impl App {
                         path: e.path.clone(),
                         text: e.name.to_string(),
                         init: true,
+                        selection: None,
                     });
                     t.focus = Some(idx);
                     t.scroll_to_focus = true;
@@ -1596,6 +1616,7 @@ impl App {
                                 path: p.clone(),
                                 text: util::file_name_of(&p),
                                 init: true,
+                                selection: None,
                             });
                         }
                     }

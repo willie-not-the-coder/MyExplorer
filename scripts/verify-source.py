@@ -813,16 +813,36 @@ require("fn char_to_byte_index" in content and "fn selected_char_bounds" in cont
         "t(\"Paste\")" in content and "t(\"Select all\")" in content and
         "its own response must" in content and "if !rename_active" in content,
         "Rename editor does not own its text context menu or suppress competing file/background input")
-# Patch24: retain the active rename selection through right-click and route clipboard
-# shortcuts to egui's TextEdit rather than the file-level Copy/Cut/Paste commands.
+# Rename text selection is persisted outside transient egui focus state so the
+# editor's custom context menu keeps Cut/Copy enabled across popup frames.
 require("previous_cursor_range = TextEdit::load_state(ui.ctx(), id)" in content and
-        "context_menu_cursor_range(&text, cursor_range, previous_cursor_range)" in content and
-        "right_click_keeps_the_previously_highlighted_rename_range" in content,
+        "rename.selection" in content and "valid_saved_selection" in content and
+        "context_menu_selection(&text, cursor_range, saved_selection)" in content and
+        "right_click_keeps_the_previously_highlighted_rename_range" in content and
+        "a popup frame must retain the saved selection" in content,
         "Rename right-click does not retain a highlighted character range for Cut/Copy")
 require("ctx.egui_wants_keyboard_input()" in app and
         "let rename_active = self.tabs.get(self.active).is_some_and(|tab| tab.rename.is_some())" in app and
         "self.text_input_focused || rename_active || ctx.egui_wants_keyboard_input()" in app,
         "App-level file shortcuts are not suppressed while the rename TextEdit owns input")
+# WinRAR is an opt-in View setting tied to system icons, but it does not alter
+# system file associations or broaden the built-in archive browser's formats.
+archive_rs = read("rust/material-engine/src/archive.rs")
+platform_unix = read("rust/material-engine/src/platform/unix.rs")
+require("pub open_archives_with_winrar: bool" in settings and
+        "open_archives_with_winrar: false" in settings and
+        "self.open_archives_with_winrar = d.open_archives_with_winrar" in settings and
+        'if s.system_icons' in options and "Open archive files with WinRAR" in options,
+        "The WinRAR preference is not persisted and conditionally exposed under system file icons")
+require("is_winrar_supported_archive" in archive_rs and
+        "winrar_extension_support_is_separate_from_internal_archive_browsing" in archive_rs and
+        "fn winrar_executable" in windows and "pub fn open_with_winrar" in windows and
+        "pub fn open_with_winrar" in platform_unix,
+        "WinRAR archive dispatch or non-Windows backend fallback is missing")
+require("self.should_open_with_winrar(&e.path)" in app and
+        "self.should_open_with_winrar(&p)" in app and
+        "crate::platform::open_with_winrar(path)" in app,
+        "Selected archive and Open Path actions do not honor the WinRAR preference")
 require("fn text_editor_owns_shortcuts" in main_rs and
         "fn file_paste_is_allowed" in main_rs and
         "rename_editor_owns_clipboard_shortcuts_even_when_focus_latch_is_stale" in main_rs and

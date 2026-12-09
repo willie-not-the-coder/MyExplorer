@@ -226,6 +226,81 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     shell_execute(path, None, None)
 }
 
+fn winrar_executable() -> Option<PathBuf> {
+    static WINRAR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(path) = WINRAR.get() {
+        if path.is_file() {
+            return Some(path.clone());
+        }
+    }
+
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+
+    // App Paths is the canonical Windows executable-registration location.
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for key in [
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\WinRAR.exe",
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\WinRAR.exe",
+            r"SOFTWARE\WinRAR",
+            r"SOFTWARE\WOW6432Node\WinRAR",
+        ] {
+            for value_name in [None, Some("exe")] {
+                if let Some(value) = reg_get_sz(root, key, value_name) {
+                    let candidate = PathBuf::from(value.trim().trim_matches('"'));
+                    if candidate.is_file() {
+                        let _ = WINRAR.set(candidate.clone());
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+
+    // Standard per-machine and per-user installation locations.
+    for variable in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(base) = std::env::var_os(variable) {
+            let candidate = PathBuf::from(base).join("WinRAR").join("WinRAR.exe");
+            if candidate.is_file() {
+                let _ = WINRAR.set(candidate.clone());
+                return Some(candidate);
+            }
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let candidate = PathBuf::from(local).join("Programs").join("WinRAR").join("WinRAR.exe");
+        if candidate.is_file() {
+            let _ = WINRAR.set(candidate.clone());
+            return Some(candidate);
+        }
+    }
+
+    // Portable or custom installations can still be found through PATH.
+    if let Some(path) = std::env::var_os("PATH") {
+        for directory in std::env::split_paths(&path) {
+            let candidate = directory.join("WinRAR.exe");
+            if candidate.is_file() {
+                let _ = WINRAR.set(candidate.clone());
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Open an archive in the installed WinRAR GUI without changing file
+/// associations or requiring WinRAR to become the system-wide default.
+pub fn open_with_winrar(path: &Path) -> Result<(), String> {
+    let executable = winrar_executable().ok_or_else(|| {
+        "WinRAR was not found. Install WinRAR or disable 'Open archive files with WinRAR' in Options > View.".to_string()
+    })?;
+    std::process::Command::new(&executable)
+        .arg(path)
+        .current_dir(path.parent().unwrap_or_else(|| Path::new(".")))
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Could not start WinRAR ({}): {error}", executable.display()))
+}
+
 pub fn open_with(path: &Path) -> Result<(), String> {
     unsafe {
         let file = HSTRING::from(path.as_os_str());

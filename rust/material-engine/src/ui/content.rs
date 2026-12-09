@@ -652,6 +652,16 @@ mod interaction_tests {
             ),
             Some((1, 6)),
         );
+        assert_eq!(
+            super::context_menu_selection(name, None, Some((1, 6))),
+            Some((1, 6)),
+            "a popup frame must retain the saved selection when egui temporarily reports no range",
+        );
+        assert_eq!(
+            super::context_menu_selection(name, None, Some((1, name.chars().count() + 1))),
+            None,
+            "stale ranges outside the current text must not enable Cut/Copy",
+        );
 
         let current = Some(egui::text::CCursorRange::two(
             egui::text::CCursor::new(2),
@@ -808,17 +818,42 @@ fn context_menu_cursor_range(
     }
 }
 
+fn valid_saved_selection(text: &str, selection: Option<(usize, usize)>) -> Option<(usize, usize)> {
+    let (start, end) = selection?;
+    (start < end && end <= text.chars().count()).then_some((start, end))
+}
+
+fn cursor_range_from_bounds(bounds: (usize, usize)) -> CCursorRange {
+    CCursorRange::two(CCursor::new(bounds.0), CCursor::new(bounds.1))
+}
+
+/// A right-click or an open context menu may temporarily make egui report a
+/// collapsed caret. Prefer the stored selection in those frames; ordinary
+/// editor clicks and caret-navigation events deliberately clear the snapshot.
+fn context_menu_selection(
+    text: &str,
+    current: Option<CCursorRange>,
+    saved: Option<(usize, usize)>,
+) -> Option<(usize, usize)> {
+    selected_char_bounds(text, current).or_else(|| valid_saved_selection(text, saved))
+}
+
 fn rename_editor(app: &mut App, ui: &mut Ui, rect: Rect, multiline: bool) {
     let ti = app.active;
     let p = app.pal;
     let id = Id::new(("rename", app.tabs[ti].id));
     let Some(rename) = app.tabs[ti].rename.as_mut() else { return };
     let mut text = rename.text.clone();
-    // Snapshot selection before TextEdit handles this frame's pointer events.
-    // A right-click can otherwise collapse the highlighted range before the
-    // custom context menu queries it.
+    let original_text = text.clone();
+    // Keep the range outside egui's transient focus state. Opening a popup
+    // transfers pointer focus away from TextEdit and can otherwise erase the
+    // selection before the popup evaluates Cut/Copy availability.
+    let mut saved_selection = valid_saved_selection(&text, rename.selection);
     let previous_cursor_range = TextEdit::load_state(ui.ctx(), id)
         .and_then(|state| state.cursor.char_range());
+    if saved_selection.is_none() {
+        saved_selection = selected_char_bounds(&text, previous_cursor_range);
+    }
     ui.painter().rect_filled(rect, widgets::ui_radius(4), p.surface_lowest);
     let edit = if multiline {
         TextEdit::multiline(&mut text).desired_rows(2).horizontal_align(egui::Align::Center).vertical_align(egui::Align::Min)
@@ -840,35 +875,57 @@ fn rename_editor(app: &mut App, ui: &mut Ui, rect: Rect, multiline: bool) {
         let is_dir = rename.path.is_dir();
         let stem = if is_dir { text.chars().count() } else { util::split_ext(&text).0.chars().count() };
         let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(stem))));
+        let initial = (0, stem);
+        saved_selection = valid_saved_selection(&text, Some(initial));
+        state.cursor.set_char_range(Some(cursor_range_from_bounds(initial)));
         state.store(ui.ctx(), id);
     }
 
-    // Attach a real editor menu to the overlay TextEdit response. The row's
-    // file-operation menu and the viewport background menu are suppressed
-    // while rename is active, so a right-click cannot steal this gesture.
+    // Attach the editor menu to the TextEdit response. The saved selection is
+    // authoritative if a secondary click or popup has temporarily collapsed
+    // egui's live cursor range.
     let mut cursor_range = TextEdit::load_state(ui.ctx(), id)
         .and_then(|state| state.cursor.char_range());
-    if resp.secondary_clicked() {
-        // Preserve a non-empty selection if the TextEdit collapsed it while
-        // processing the secondary click. This matches native edit controls:
-        // right-clicking highlighted text keeps that selection for Cut/Copy.
-        let had_current_selection = selected_char_bounds(&text, cursor_range).is_some();
-        cursor_range = context_menu_cursor_range(&text, cursor_range, previous_cursor_range);
-        if !had_current_selection && selected_char_bounds(&text, cursor_range).is_some() {
-            let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-            state.cursor.set_char_range(cursor_range);
-            state.store(ui.ctx(), id);
+    let secondary_clicked = resp.secondary_clicked();
+    let caret_navigation = ui.input(|input| {
+        [
+            egui::Key::ArrowLeft,
+            egui::Key::ArrowRight,
+            egui::Key::ArrowUp,
+            egui::Key::ArrowDown,
+            egui::Key::Home,
+            egui::Key::End,
+            egui::Key::Backspace,
+            egui::Key::Delete,
+        ]
+        .into_iter()
+        .any(|key| input.key_pressed(key))
+    });
+    let current_selection = selected_char_bounds(&text, cursor_range);
+    if let Some(bounds) = current_selection {
+        saved_selection = Some(bounds);
+    } else if secondary_clicked {
+        if let Some(bounds) = valid_saved_selection(&text, saved_selection)
+            .or_else(|| selected_char_bounds(&text, previous_cursor_range))
+        {
+            saved_selection = Some(bounds);
+            cursor_range = Some(cursor_range_from_bounds(bounds));
         }
+    } else if text != original_text || resp.clicked() {
+        saved_selection = None;
+    }
+    if secondary_clicked {
         resp.request_focus();
         app.text_input_focused = true;
     }
+
     let mut rename_menu_visible = false;
     let mut restore_editor_focus = false;
+    let menu_selection = context_menu_selection(&text, cursor_range, saved_selection);
     resp.context_menu(|menu| {
         rename_menu_visible = true;
         widgets::menu_frame(menu, 210.0);
-        let selection = selected_char_bounds(&text, cursor_range);
+        let selection = menu_selection;
         let has_selection = selection.is_some();
         if widgets::menu_item(menu, None, t("Cut"), Some("Ctrl+X"), has_selection).clicked() {
             if let Some((start, end)) = selection {
@@ -878,6 +935,7 @@ fn rename_editor(app: &mut App, ui: &mut Ui, rect: Rect, multiline: bool) {
                 menu.ctx().copy_text(removed);
                 text.replace_range(from..to, "");
                 cursor_range = Some(CCursorRange::two(CCursor::new(start), CCursor::new(start)));
+                saved_selection = None;
             }
             restore_editor_focus = true;
             menu.close();
@@ -897,7 +955,7 @@ fn rename_editor(app: &mut App, ui: &mut Ui, rect: Rect, multiline: bool) {
         let paste_enabled = clipboard_text.is_some();
         if widgets::menu_item(menu, None, t("Paste"), Some("Ctrl+V"), paste_enabled).clicked() {
             if let Some(paste) = clipboard_text {
-                let selection = selected_char_bounds(&text, cursor_range);
+                let selection = menu_selection.or_else(|| selected_char_bounds(&text, cursor_range));
                 let (start, end) = selection.unwrap_or_else(|| {
                     let cursor = cursor_range.map_or(text.chars().count(), |range| {
                         let cursor: usize = range.primary.index.into();
@@ -911,6 +969,7 @@ fn rename_editor(app: &mut App, ui: &mut Ui, rect: Rect, multiline: bool) {
                 text.replace_range(from..to, &paste);
                 let cursor = start + paste.chars().count();
                 cursor_range = Some(CCursorRange::two(CCursor::new(cursor), CCursor::new(cursor)));
+                saved_selection = None;
             }
             restore_editor_focus = true;
             menu.close();
@@ -918,14 +977,26 @@ fn rename_editor(app: &mut App, ui: &mut Ui, rect: Rect, multiline: bool) {
         menu.separator();
         if widgets::menu_item(menu, None, t("Select all"), Some("Ctrl+A"), !text.is_empty()).clicked() {
             let end = text.chars().count();
-            cursor_range = Some(CCursorRange::two(CCursor::new(0), CCursor::new(end)));
+            cursor_range = Some(cursor_range_from_bounds((0, end)));
+            saved_selection = valid_saved_selection(&text, Some((0, end)));
             restore_editor_focus = true;
             menu.close();
         }
     });
+    if !rename_menu_visible && resp.has_focus() && caret_navigation {
+        saved_selection = None;
+    }
     if restore_editor_focus {
         resp.request_focus();
         app.text_input_focused = true;
+    }
+    // The popup can take several frames to render. Re-apply the saved range
+    // while it is open, and after Copy, so the selected characters remain
+    // visibly highlighted rather than merely enabling the menu command.
+    if secondary_clicked || rename_menu_visible || restore_editor_focus {
+        if let Some(bounds) = valid_saved_selection(&text, saved_selection) {
+            cursor_range = Some(cursor_range_from_bounds(bounds));
+        }
     }
     if let Some(range) = cursor_range {
         let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
@@ -940,6 +1011,7 @@ fn rename_editor(app: &mut App, ui: &mut Ui, rect: Rect, multiline: bool) {
     }
     if let Some(rename) = app.tabs[ti].rename.as_mut() {
         rename.text = text.replace('\n', "");
+        rename.selection = valid_saved_selection(&rename.text, saved_selection);
     }
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if escape {

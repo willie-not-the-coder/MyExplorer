@@ -41,6 +41,11 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     open::that_detached(path).map_err(|e| e.to_string())
 }
 
+/// Non-Windows fallback; the WinRAR option is exposed only on Windows.
+pub fn open_with_winrar(path: &Path) -> Result<(), String> {
+    open_path(path)
+}
+
 pub fn open_with(path: &Path) -> Result<(), String> {
     open_path(path)
 }

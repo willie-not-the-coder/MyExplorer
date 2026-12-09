@@ -21,6 +21,9 @@ pub struct Rename {
     pub path: PathBuf,
     pub text: String,
     pub init: bool,
+    /// Last non-empty character selection, retained while the editor context
+    /// menu temporarily takes pointer/keyboard focus.
+    pub selection: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy, Default)]

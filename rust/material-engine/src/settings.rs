@@ -247,6 +247,9 @@ pub struct Settings {
     pub confirm_delete: bool,
     pub thumbnails: bool,
     pub system_icons: bool,
+    /// Open known archive formats in the installed WinRAR application.
+    /// The View option is shown only when system file icons are enabled.
+    pub open_archives_with_winrar: bool,
     pub default_view: ViewMode,
     pub folder_views: HashMap<String, (ViewMode, SortSpec)>,
     pub index_roots: Vec<PathBuf>,
@@ -349,6 +352,7 @@ impl Default for Settings {
             confirm_delete: false,
             thumbnails: true,
             system_icons: false,
+            open_archives_with_winrar: false,
             default_view: ViewMode::Details,
             folder_views: HashMap::new(),
             index_roots: dirs::home_dir().into_iter().collect(),
@@ -576,6 +580,7 @@ impl Settings {
                 self.thumbnails = d.thumbnails;
                 self.file_icon_on_thumbs = d.file_icon_on_thumbs;
                 self.system_icons = d.system_icons;
+                self.open_archives_with_winrar = d.open_archives_with_winrar;
                 self.full_path_in_title = d.full_path_in_title;
                 self.show_drive_letters = d.show_drive_letters;
                 self.hide_empty_drives = d.hide_empty_drives;

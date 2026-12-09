@@ -352,6 +352,12 @@ fn view(app: &mut App, ui: &mut Ui) {
     switch(ui, t("Show previews of pictures in folder icons"), &mut s.folder_previews, false);
     if cfg!(windows) {
         switch(ui, t("Use system file icons"), &mut s.system_icons, false);
+        if s.system_icons {
+            ui.indent("system-icons-winrar-option", |ui| {
+                switch(ui, t("Open archive files with WinRAR"), &mut s.open_archives_with_winrar, false);
+                note(ui, t("Supported archive files open in WinRAR instead of the built-in archive browser. WinRAR must be installed."));
+            });
+        }
     }
     switch(ui, t("Display the full path in the title bar"), &mut s.full_path_in_title, false);
     switch(ui, t("Show drive letters"), &mut s.show_drive_letters, false);
