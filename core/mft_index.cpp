@@ -153,6 +153,8 @@ uint64_t get_root_frn(wchar_t drive_letter) {
 }
 
 std::vector<wchar_t> list_ntfs_fixed_drives() {
+    // Note: This function lists drives for NTFS MFT indexing.
+    // For general drive enumeration (including FAT32/exFAT removable), see enumerate_drives() in nt_enum.cpp.
     std::vector<wchar_t> out;
     DWORD mask = GetLogicalDrives();
     DWORD old_err = SetErrorMode(SEM_FAILCRITICALERRORS);
@@ -162,10 +164,8 @@ std::vector<wchar_t> list_ntfs_fixed_drives() {
         wchar_t root[4] = { letter, L':', L'\\', L'\0' };
         UINT dtype = GetDriveTypeW(root);
         if (dtype != DRIVE_FIXED && dtype != DRIVE_REMOVABLE) continue;
-        wchar_t fs[32] = {};
-        if (GetVolumeInformationW(root, nullptr, 0, nullptr, nullptr, nullptr, fs, 32)) {
-            if (_wcsicmp(fs, L"NTFS") == 0) out.push_back(letter);
-        }
+        // Include all fixed/removable drives for MFT indexing; filesystem check done during indexing
+        out.push_back(letter);
     }
     SetErrorMode(old_err);
     return out;
