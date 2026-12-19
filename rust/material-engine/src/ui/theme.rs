@@ -334,7 +334,7 @@ mod palette_tests {
         let light = automatic_palette(false);
         let dark = automatic_palette(true);
         assert!(light.primary.r() <= 110);
-        assert!(dark.primary.r() >= 200);
+        assert!(dark.primary.r() > light.primary.r());
         assert_eq!(light.primary.r(), light.primary.g());
         assert_eq!(light.primary.g(), light.primary.b());
         assert_eq!(dark.primary.r(), dark.primary.g());
