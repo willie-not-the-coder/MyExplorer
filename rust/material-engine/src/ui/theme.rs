@@ -6,6 +6,7 @@ use egui::{Color32, CornerRadius, FontFamily, FontId, Shadow, Stroke, TextStyle}
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub dark: bool,
+    pub acrylic_popups: bool,
     pub primary: Color32,
     pub on_primary: Color32,
     pub primary_container: Color32,
@@ -70,7 +71,13 @@ pub fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 pub fn popup_surface(p: &Palette) -> Color32 {
-    blend(p.surface_container, Color32::BLACK, 0.05)
+    let tone = blend(p.surface_container, Color32::BLACK, 0.05);
+    let alpha = if p.acrylic_popups { 218 } else { 255 };
+    Color32::from_rgba_unmultiplied(tone.r(), tone.g(), tone.b(), alpha)
+}
+
+pub fn selected_tab_surface(p: &Palette) -> Color32 {
+    blend(p.primary_container, Color32::BLACK, 0.12)
 }
 
 // ---------------------------------------------------------------------------
@@ -201,6 +208,7 @@ fn palette_with_chroma(seed: [u8; 3], dark: bool, neutral_accent: bool) -> Palet
     if !dark {
         Palette {
             dark,
+            acrylic_popups: false,
             primary: p(40.0),
             on_primary: p(100.0),
             primary_container: p(90.0),
@@ -238,6 +246,7 @@ fn palette_with_chroma(seed: [u8; 3], dark: bool, neutral_accent: bool) -> Palet
     } else {
         Palette {
             dark,
+            acrylic_popups: false,
             primary: p(80.0),
             on_primary: p(20.0),
             primary_container: p(30.0),
@@ -327,7 +336,7 @@ mod corner_radius_tests {
 
 #[cfg(test)]
 mod palette_tests {
-    use super::{automatic_palette, popup_surface};
+    use super::{automatic_palette, popup_surface, selected_tab_surface};
 
     #[test]
     fn automatic_accent_is_muted_and_tracks_theme_brightness() {
@@ -349,13 +358,40 @@ mod palette_tests {
         assert!(popup.g() < palette.surface_container.g());
         assert!(popup.b() < palette.surface_container.b());
     }
+
+    #[test]
+    fn acrylic_popups_are_translucent_but_regular_popups_remain_opaque() {
+        let mut palette = automatic_palette(false);
+        assert_eq!(popup_surface(&palette).a(), 255);
+        super::apply_window_effect_surfaces(
+            &mut palette,
+            crate::settings::WindowEffectMode::Acrylic,
+        );
+        assert_eq!(popup_surface(&palette).a(), 218);
+    }
+
+    #[test]
+    fn selected_tab_fill_is_darker_than_the_accent_container() {
+        let palette = automatic_palette(false);
+        let selected = selected_tab_surface(&palette);
+        assert!(selected.r() < palette.primary_container.r());
+        assert!(selected.g() < palette.primary_container.g());
+        assert!(selected.b() < palette.primary_container.b());
+    }
 }
 
 /// Clear only the window-level surfaces while a native Flutter-Acrylic effect
 /// is active. This is not a per-surface opacity engine: the OS effect is applied
 /// once to MyExplorer's HWND, and the root egui surfaces simply let it show through.
-pub fn apply_window_effect_surfaces(p: &mut Palette, enabled: bool) {
-    if !enabled {
+pub fn apply_window_effect_surfaces(
+    p: &mut Palette,
+    effect: crate::settings::WindowEffectMode,
+) {
+    p.acrylic_popups = matches!(
+        effect,
+        crate::settings::WindowEffectMode::Aero | crate::settings::WindowEffectMode::Acrylic
+    );
+    if effect == crate::settings::WindowEffectMode::Disabled {
         return;
     }
     p.window_surface = Color32::TRANSPARENT;
@@ -387,13 +423,7 @@ pub fn apply(
     // Menus and popups sit above the native glass/acrylic surface. Keep them
     // almost opaque and slightly darker than the regular palette so item text
     // stays legible without changing the transparent root client area.
-    let popup_tone = popup_surface(p);
-    let popup_fill = if window_effect_active {
-        Color32::from_rgba_unmultiplied(popup_tone.r(), popup_tone.g(), popup_tone.b(), 250)
-    } else {
-        popup_tone
-    };
-    v.window_fill = popup_fill;
+    v.window_fill = popup_surface(p);
     v.window_stroke = Stroke::new(1.0, p.outline_variant.gamma_multiply(0.6));
     v.window_corner_radius = CornerRadius::same(corner_radius(corner_style, 20));
     v.menu_corner_radius = CornerRadius::same(corner_radius(corner_style, 14));

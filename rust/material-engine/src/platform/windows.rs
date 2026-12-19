@@ -1107,12 +1107,9 @@ pub fn custom_titlebar_ready() -> bool {
     unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) & forbidden == 0 }
 }
 
-/// Apply the Windows effects offered by flutter_acrylic to MyExplorer's HWND.
-/// This is a native Rust/Win32 adaptation of the plugin's Windows backend:
-/// Disabled=0, Solid=1, Transparent=2, Aero=3, Acrylic=4. The separate
-/// Colors mode uses the same state 1 with a user-selected tint. Mica and
-/// Tabbed are intentionally not supported. Newer Windows 11 builds use the same
-/// Desktop Acrylic DWM path as flutter_acrylic; older builds use AccentPolicy.
+/// Apply flutter_acrylic v0.0.1's AccentPolicy effects to MyExplorer's HWND.
+/// The plugin's five effect indices map directly to ACCENT_STATE; Colors is a
+/// MyExplorer custom-tint variant of Solid.
 pub fn apply_window_effect(
     effect: crate::settings::WindowEffectSettings,
     dark: bool,
@@ -1120,12 +1117,10 @@ pub fn apply_window_effect(
     maximized: bool,
 ) {
     use windows::Win32::Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
-        DWMWINDOWATTRIBUTE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+        DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
     };
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    use windows::Win32::UI::Controls::MARGINS;
 
     let raw = MAIN_HWND.load(Ordering::Relaxed);
     if raw == 0 {
@@ -1134,10 +1129,8 @@ pub fn apply_window_effect(
     let hwnd = HWND(raw as *mut core::ffi::c_void);
     let build = windows_build_number();
     let mode = effect.mode;
-    let modern_acrylic = mode.uses_modern_dwm_acrylic(build);
-
     crate::startup::log(format!(
-        "flutter_acrylic effect apply: HWND=0x{raw:X}, mode={mode:?}, dark={dark}, build={build}, maximized={maximized}, modern_acrylic={modern_acrylic}"
+        "flutter_acrylic v0.0.1 effect apply: HWND=0x{raw:X}, mode={mode:?}, dark={dark}, build={build}, maximized={maximized}"
     ));
 
     // flutter_acrylic encodes GradientColor as AABBGGRR, not ARGB.
@@ -1175,20 +1168,6 @@ pub fn apply_window_effect(
     type SetWindowCompositionAttributeFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> BOOL;
 
     unsafe {
-        // The Dart plugin first disables any stale AccentPolicy before asking
-        // DWM for Acrylic. Do the same so switching modes cannot stack effects.
-        let mut disabled = AccentPolicy {
-            accent_state: 0,
-            accent_flags: 2,
-            gradient_color: 0,
-            animation_id: 0,
-        };
-        let mut data = WindowCompositionAttributeData {
-            attribute: 19, // WCA_ACCENT_POLICY
-            data: &mut disabled as *mut _ as *mut core::ffi::c_void,
-            size: std::mem::size_of::<AccentPolicy>(),
-        };
-
         let user32_name = HSTRING::from("user32.dll");
         let set_composition = GetModuleHandleW(PCWSTR(user32_name.as_ptr()))
             .ok()
@@ -1196,96 +1175,38 @@ pub fn apply_window_effect(
         let set_composition: Option<SetWindowCompositionAttributeFn> =
             set_composition.map(|proc| std::mem::transmute(proc));
 
-        // flutter_acrylic uses DWM Desktop Acrylic on later Windows 11 builds
-        // and AccentPolicy state 4 on earlier Windows 10/11 builds.
-        if modern_acrylic {
-            if let Some(set_attr) = set_composition {
-                let cleared = set_attr(hwnd, &mut data).as_bool();
-                crate::startup::log(format!("flutter_acrylic AccentPolicy reset before DWM Acrylic: {cleared}"));
-            }
-            let margins = MARGINS {
-                cxLeftWidth: -1,
-                cxRightWidth: -1,
-                cyTopHeight: -1,
-                cyBottomHeight: -1,
-            };
-            if let Err(error) = DwmExtendFrameIntoClientArea(hwnd, &margins) {
-                crate::startup::log(format!("flutter_acrylic Acrylic frame extension failed: {error}"));
-            }
-            let dark_flag = BOOL(if dark { 1 } else { 0 });
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark_flag as *const _ as *const core::ffi::c_void,
-                std::mem::size_of_val(&dark_flag) as u32,
-            );
-            const DWMWA_CAPTION_COLOR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(35);
-            const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
-            let no_caption_color: u32 = 0xFFFF_FFFE;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_CAPTION_COLOR,
-                &no_caption_color as *const _ as *const core::ffi::c_void,
-                std::mem::size_of_val(&no_caption_color) as u32,
-            );
-            let acrylic_backdrop: i32 = 3; // DWMSBT_TRANSIENTWINDOW / Desktop Acrylic
-            let result = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_SYSTEMBACKDROP_TYPE,
-                &acrylic_backdrop as *const _ as *const core::ffi::c_void,
-                std::mem::size_of_val(&acrylic_backdrop) as u32,
-            );
-            crate::startup::log(format!(
-                "flutter_acrylic DWM Desktop Acrylic result: accepted={}, build={build}",
-                result.is_ok()
-            ));
-            if result.is_err() {
-                if let Some(set_attr) = set_composition {
-                    let mut acrylic_fallback = AccentPolicy {
-                        accent_state: 4,
-                        accent_flags: 2,
-                        gradient_color,
-                        animation_id: 0,
-                    };
-                    data.data = &mut acrylic_fallback as *mut _ as *mut core::ffi::c_void;
-                    let accepted = set_attr(hwnd, &mut data).as_bool();
-                    crate::startup::log(format!(
-                        "flutter_acrylic DWM rejected Desktop Acrylic; AccentPolicy fallback accepted={accepted}"
-                    ));
-                }
-            }
-        } else {
-            // Clear any Acrylic system backdrop left by a previous selection,
-            // then restore non-negative frame margins before AccentPolicy.
-            const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
-            let no_backdrop: i32 = 1;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_SYSTEMBACKDROP_TYPE,
-                &no_backdrop as *const _ as *const core::ffi::c_void,
-                std::mem::size_of_val(&no_backdrop) as u32,
-            );
-            let margins = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 1 };
-            let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        // Clear any DWM system backdrop installed by prior builds; v0.0.1
+        // applies effects exclusively through SetWindowCompositionAttribute.
+        const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
+        let no_backdrop: i32 = 1;
+        if let Err(error) = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &no_backdrop as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&no_backdrop) as u32,
+        ) {
+            crate::startup::log(format!("DWM backdrop reset failed: {error}"));
+        }
 
-            // The plugin uses the five ACCENT_STATE numeric values directly.
-            // On pre-1803 Windows 10 Acrylic gracefully maps to Aero.
-            let accent_state = mode.accent_policy_state(build);
-            let mut policy = AccentPolicy {
-                accent_state,
-                accent_flags: 2,
-                gradient_color,
-                animation_id: 0,
-            };
-            data.data = &mut policy as *mut _ as *mut core::ffi::c_void;
-            if let Some(set_attr) = set_composition {
-                let accepted = set_attr(hwnd, &mut data).as_bool();
-                crate::startup::log(format!(
-                    "flutter_acrylic AccentPolicy result: mode={mode:?}, state={accent_state}, accepted={accepted}, build={build}"
-                ));
-            } else {
-                crate::startup::log("flutter_acrylic fallback unavailable: SetWindowCompositionAttribute export not found");
-            }
+        let mut policy = AccentPolicy {
+            accent_state: mode.accent_policy_state(build),
+            accent_flags: 2,
+            gradient_color,
+            animation_id: 0,
+        };
+        let mut data = WindowCompositionAttributeData {
+            attribute: 19, // WCA_ACCENT_POLICY
+            data: &mut policy as *mut _ as *mut core::ffi::c_void,
+            size: std::mem::size_of::<AccentPolicy>(),
+        };
+        if let Some(set_attr) = set_composition {
+            let accepted = set_attr(hwnd, &mut data).as_bool();
+            crate::startup::log(format!(
+                "flutter_acrylic v0.0.1 AccentPolicy result: mode={mode:?}, state={}, accepted={accepted}, build={build}",
+                policy.accent_state
+            ));
+        } else {
+            crate::startup::log("flutter_acrylic AccentPolicy unavailable: SetWindowCompositionAttribute export not found");
         }
 
         // Keep Win11 corner preference independent from the selected effect.

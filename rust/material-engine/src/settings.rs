@@ -59,10 +59,8 @@ pub enum CornerStyle {
     Square,
 }
 
-/// Window effects adapted from the uploaded `flutter_acrylic` Windows plugin.
-/// `Colors` preserves MyExplorer's custom-color option, while `Solid` is the
-/// plugin's native ACCENT_ENABLE_GRADIENT mode with its theme tint. Mica and
-/// Tabbed remain excluded.
+/// Window effects implemented from flutter_acrylic v0.0.1's Windows
+/// AccentPolicy API. `Colors` retains MyExplorer's custom-tint extension.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WindowEffectMode {
     #[default]
@@ -98,13 +96,6 @@ impl WindowEffectMode {
             Self::Aero => "Aero",
             Self::Acrylic => "Acrylic",
         }
-    }
-
-    /// The Flutter Acrylic Windows plugin applies Desktop Acrylic through DWM
-    /// on newer Windows 11 builds and falls back to AccentPolicy on earlier
-    /// Windows versions. Mica and Tabbed values are intentionally omitted.
-    pub fn uses_modern_dwm_acrylic(self, windows_build: u32) -> bool {
-        self == Self::Acrylic && windows_build >= 22_523
     }
 
     /// ACCENT_STATE values used by flutter_acrylic's Windows plugin. Acrylic
@@ -737,9 +728,6 @@ mod window_effect_migration_tests {
         assert_eq!(WindowEffectMode::Aero.accent_policy_state(26_100), 3);
         assert_eq!(WindowEffectMode::Acrylic.accent_policy_state(22_000), 4);
         assert_eq!(WindowEffectMode::Acrylic.accent_policy_state(16_299), 3);
-        assert!(WindowEffectMode::Acrylic.uses_modern_dwm_acrylic(22_523));
-        assert!(!WindowEffectMode::Acrylic.uses_modern_dwm_acrylic(22_000));
-        assert!(!WindowEffectMode::Aero.uses_modern_dwm_acrylic(26_100));
     }
 
     #[test]

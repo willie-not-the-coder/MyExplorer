@@ -114,7 +114,11 @@ fn tab_ui(app: &mut App, ui: &mut Ui, i: usize, r: Rect, hit: Rect) {
         } else {
             strip_color(&p)
         };
-        let fill = blend(inactive_fill, p.primary_container, active_t);
+        let fill = blend(
+            inactive_fill,
+            theme::selected_tab_surface(&p),
+            active_t,
+        );
         let selected = r.shrink2(vec2(2.0, 2.0));
         painter.rect_filled(selected, tab_radius, fill);
         if active_t > 0.0 {

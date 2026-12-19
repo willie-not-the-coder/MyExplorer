@@ -591,7 +591,14 @@ impl App {
         };
         let window_effect_active = cfg!(windows)
             && effect.mode != crate::settings::WindowEffectMode::Disabled;
-        theme::apply_window_effect_surfaces(&mut self.pal, window_effect_active);
+        theme::apply_window_effect_surfaces(
+            &mut self.pal,
+            if window_effect_active {
+                effect.mode
+            } else {
+                crate::settings::WindowEffectMode::Disabled
+            },
+        );
         // Set egui's theme first, then install the final app palette once.
         // Window effects are a single native HWND backdrop; the root surfaces
         // are cleared only to let that effect show through the app client area.

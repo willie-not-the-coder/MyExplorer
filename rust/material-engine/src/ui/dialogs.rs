@@ -1075,37 +1075,15 @@ pub fn toasts(app: &mut App, ctx: &egui::Context) {
         });
 }
 
-/// Ghost following the pointer while dragging items.
+/// Use the drag cursor while an item payload is active.
 pub fn drag_ghost(app: &App, ctx: &egui::Context) {
     let egui_payload = app
         .drag_out_pending
         .is_none()
         .then(|| egui::DragAndDrop::payload::<DragPayload>(ctx))
         .flatten();
-    let Some(payload) = app.drag_out_pending.as_ref().or_else(|| egui_payload.as_deref()) else {
+    let Some(_payload) = app.drag_out_pending.as_ref().or_else(|| egui_payload.as_deref()) else {
         return;
     };
     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-    let Some(pos) = ctx.pointer_latest_pos() else { return };
-    let p = app.pal;
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("drag-ghost")));
-    let modifiers = ctx.input(|i| i.modifiers);
-    let copy = app.drop_hover_target.as_ref().map_or(modifiers.command, |dest| {
-        crate::ui::content::should_copy_on_drop(&payload.paths, dest, modifiers)
-    });
-    let r = Rect::from_center_size(pos + vec2(18.0, 18.0), vec2(40.0, 40.0));
-    painter.rect_filled(r.translate(vec2(0.0, 3.0)), widgets::ui_radius(14), p.shadow);
-    painter.rect_filled(r, widgets::ui_radius(12), p.primary_container);
-    icons::paint(
-        &painter,
-        r.center(),
-        icons::filled(icons::ICON_BACK_HAND),
-        27.0,
-        p.on_primary_container,
-    );
-    if copy {
-        let badge = pos2(r.max.x - 2.0, r.max.y - 2.0);
-        painter.circle_filled(badge, 8.0, p.primary);
-        icons::paint(&painter, badge, icons::filled(icons::ICON_ADD), 12.0, p.on_primary);
-    }
 }
