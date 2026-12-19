@@ -518,6 +518,12 @@ pub struct DriveInfo {
     pub kind: DriveKind,
 }
 
+#[derive(Clone, Debug)]
+pub struct PortableDeviceInfo {
+    pub name: String,
+    pub parsing_name: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriveKind {
     Fixed,

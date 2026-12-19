@@ -33,8 +33,11 @@ fn folder_card(app: &mut App, ui: &mut Ui, rect: Rect, path: &PathBuf, subtitle:
     let p = app.pal;
     let id = Id::new(("card", path));
     let resp = ui.interact(rect, id, Sense::click());
-    let drag = egui::DragAndDrop::has_payload_of_type::<DragPayload>(ui.ctx());
+    let drag = egui::DragAndDrop::has_payload_of_type::<DragPayload>(ui.ctx()) || app.drag_candidate.is_some();
     let drop = drag && resp.contains_pointer();
+    if drop {
+        app.drop_hover_target = Some(path.clone());
+    }
     let painter = ui.painter();
     painter.rect_filled(rect, widgets::ui_radius(14), if drop { p.primary_container } else { p.surface_low });
     if resp.hovered() && !drop {
@@ -62,19 +65,6 @@ fn folder_card(app: &mut App, ui: &mut Ui, rect: Rect, path: &PathBuf, subtitle:
     }
     if resp.middle_clicked() {
         app.cmds.push(Cmd::OpenInNewTab(path.clone()));
-    }
-    if let Some(payload) = resp.dnd_release_payload::<DragPayload>() {
-        app.drag_out_pending = None;
-        let copy = crate::ui::content::should_copy_on_drop(
-            &payload.paths,
-            path,
-            ui.input(|i| i.modifiers),
-        );
-        app.cmds.push(Cmd::Drop {
-            paths: payload.paths.clone(),
-            dest: path.clone(),
-            copy,
-        });
     }
     let path = path.clone();
     resp.context_menu(|ui| {
@@ -237,6 +227,79 @@ pub fn this_pc(app: &mut App, ui: &mut Ui) {
             });
             ui.add_space(14.0);
         }
+        let portable_devices = app.portable_devices.clone();
+        if !portable_devices.is_empty() {
+            let id_p = Id::new("pc-portable-devices-open");
+            let mut open_p = ui.data_mut(|d| *d.get_temp_mut_or(id_p, true));
+            section_header(ui, t("Portable devices"), &mut open_p);
+            ui.data_mut(|d| d.insert_temp(id_p, open_p));
+            if open_p {
+                ui.add_space(4.0);
+                card_grid(ui, portable_devices.len(), 300.0, 78.0, |ui, i, rect| {
+                    let device = &portable_devices[i];
+                    let resp = ui.interact(
+                        rect,
+                        Id::new(("portable-device", &device.parsing_name)),
+                        Sense::click(),
+                    );
+                    let fill = if resp.hovered() {
+                        p.hover()
+                    } else {
+                        p.surface_low
+                    };
+                    ui.painter().rect_filled(rect, widgets::ui_radius(14), fill);
+                    ui.painter().rect_stroke(
+                        rect,
+                        widgets::ui_radius(14),
+                        Stroke::new(1.0, p.outline_variant.gamma_multiply(0.6)),
+                        StrokeKind::Inside,
+                    );
+                    let icon_center = pos2(rect.min.x + 36.0, rect.center().y);
+                    ui.painter()
+                        .circle_filled(icon_center, 24.0, p.primary.gamma_multiply(0.12));
+                    icons::paint(ui.painter(), icon_center, icons::ICON_USB, 26.0, p.primary);
+                    let x = rect.min.x + 72.0;
+                    let width = rect.width() - 86.0;
+                    let name = widgets::elided(
+                        ui,
+                        &device.name,
+                        theme::semibold(13.5),
+                        p.on_surface,
+                        width,
+                        1,
+                    );
+                    ui.painter().galley(pos2(x, rect.min.y + 24.0), name, p.on_surface);
+                    let subtitle = widgets::elided(
+                        ui,
+                        t("Portable device"),
+                        theme::body(11.5),
+                        p.on_surface_variant,
+                        width,
+                        1,
+                    );
+                    ui.painter()
+                        .galley(pos2(x, rect.min.y + 49.0), subtitle, p.on_surface_variant);
+                    if resp.clicked() {
+                        app.cmds.push(Cmd::OpenPortableDevice(device.clone()));
+                    }
+                    resp.context_menu(|ui| {
+                        widgets::menu_frame(ui, 240.0);
+                        if widgets::menu_item(
+                            ui,
+                            Some(icons::ICON_FOLDER_OPEN),
+                            t("Open in Windows Explorer"),
+                            None,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            app.cmds.push(Cmd::OpenPortableDevice(device.clone()));
+                        }
+                    });
+                });
+                ui.add_space(14.0);
+            }
+        }
         let id_d = Id::new("pc-drives-open");
         let mut open_d = ui.data_mut(|d| *d.get_temp_mut_or(id_d, true));
         section_header(ui, t("Devices and drives"), &mut open_d);
@@ -247,6 +310,11 @@ pub fn this_pc(app: &mut App, ui: &mut Ui) {
             card_grid(ui, drives.len(), 300.0, 78.0, |ui, i, rect| {
                 let d = &drives[i];
                 let resp = ui.interact(rect, Id::new(("drive", &d.path)), Sense::click());
+                if resp.contains_pointer()
+                    && (egui::DragAndDrop::has_payload_of_type::<DragPayload>(ui.ctx()) || app.drag_candidate.is_some())
+                {
+                    app.drop_hover_target = Some(d.path.clone());
+                }
                 let painter = ui.painter();
                 painter.rect_filled(rect, widgets::ui_radius(14), p.surface_low);
                 if resp.hovered() {
@@ -272,19 +340,6 @@ pub fn this_pc(app: &mut App, ui: &mut Ui) {
                 }
                 if resp.clicked() || resp.double_clicked() {
                     app.cmds.push(Cmd::Navigate(Location::Folder(d.path.clone())));
-                }
-                if let Some(payload) = resp.dnd_release_payload::<DragPayload>() {
-                    app.drag_out_pending = None;
-                    let copy = crate::ui::content::should_copy_on_drop(
-                        &payload.paths,
-                        &d.path,
-                        ui.input(|i| i.modifiers),
-                    );
-                    app.cmds.push(Cmd::Drop {
-                        paths: payload.paths.clone(),
-                        dest: d.path.clone(),
-                        copy,
-                    });
                 }
                 let path = d.path.clone();
                 resp.context_menu(|ui| {

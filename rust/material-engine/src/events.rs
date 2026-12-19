@@ -3,7 +3,7 @@
 //! Workers call [`emit`]; the UI drains [`drain`] once per frame. Emitting
 //! also wakes the UI (egui repaint request) so results appear immediately.
 
-use crate::model::{DriveInfo, FileEntry};
+use crate::model::{DriveInfo, FileEntry, PortableDeviceInfo};
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -56,6 +56,7 @@ pub enum AppEvent {
         dirs: Vec<PathBuf>,
     },
     Drives(Vec<DriveInfo>),
+    PortableDevices(Vec<PortableDeviceInfo>),
     OpFinished {
         error: Option<String>,
         refresh: Vec<PathBuf>,

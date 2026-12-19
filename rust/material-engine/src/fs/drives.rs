@@ -5,7 +5,10 @@ use crate::events::{emit, AppEvent};
 use crate::model::DriveInfo;
 use parking_lot::RwLock;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
+
+static REFRESHING: AtomicBool = AtomicBool::new(false);
 
 fn cache() -> &'static RwLock<Vec<DriveInfo>> {
     static C: OnceLock<RwLock<Vec<DriveInfo>>> = OnceLock::new();
@@ -13,14 +16,30 @@ fn cache() -> &'static RwLock<Vec<DriveInfo>> {
 }
 
 pub fn refresh_async() {
-    std::thread::Builder::new()
+    if REFRESHING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
         .name("drives".into())
         .spawn(|| {
+            struct RefreshGuard;
+            impl Drop for RefreshGuard {
+                fn drop(&mut self) {
+                    REFRESHING.store(false, Ordering::Release);
+                }
+            }
+            let _guard = RefreshGuard;
             let drives = crate::platform::list_drives();
             *cache().write() = drives.clone();
             emit(AppEvent::Drives(drives));
+            let devices = crate::platform::list_portable_devices();
+            emit(AppEvent::PortableDevices(devices));
         })
-        .ok();
+        ;
+    if let Err(error) = spawned {
+        REFRESHING.store(false, Ordering::Release);
+        crate::startup::log(format!("could not start device refresh: {error}"));
+    }
 }
 
 pub fn cached() -> Vec<DriveInfo> {

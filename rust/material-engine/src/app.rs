@@ -9,7 +9,7 @@ use crate::model::{
     DriveInfo, EntryExtra, FileEntry, Location, SortColumn, SortSpec, ViewMode,
 };
 use crate::search::{self, Matcher};
-use crate::settings::{Settings, ThemePref, WindowEffectSettings};
+use crate::settings::{Accent, Settings, ThemePref, WindowEffectSettings};
 use crate::tab::{Rename, Tab};
 use crate::ui::theme::{self, Palette};
 use crate::util;
@@ -150,6 +150,7 @@ pub enum Cmd {
     NativeMenu(Vec<PathBuf>),
     SendBluetooth(Vec<PathBuf>),
     CreateDesktopShortcuts(Vec<PathBuf>),
+    OpenPortableDevice(crate::model::PortableDeviceInfo),
     Pin(PathBuf),
     Unpin(PathBuf),
     SetView(ViewMode),
@@ -205,7 +206,11 @@ pub struct App {
     pub active: usize,
     next_tab_id: u64,
     pub drives: Vec<DriveInfo>,
+    pub portable_devices: Vec<crate::model::PortableDeviceInfo>,
+    last_device_refresh: Instant,
     pub pins: Vec<PathBuf>,
+    pending_pin_changes: Vec<(PathBuf, bool)>,
+    pins_loaded: bool,
     pub recent: Vec<db::RecentItem>,
     pub clip: Option<Clip>,
     pub tree: NavTree,
@@ -224,7 +229,7 @@ pub struct App {
     pub focus_search: bool,
     pub clipboard_has_files: bool,
     last_clip_poll: Instant,
-    theme_key: Option<(bool, [u8; 3], WindowEffectSettings, crate::settings::CornerStyle)>,
+    theme_key: Option<(bool, [u8; 3], Accent, WindowEffectSettings, crate::settings::CornerStyle)>,
     pub thumb_count: i64,
     pub started: Instant,
     pub first_frame_done: bool,
@@ -258,6 +263,19 @@ static NEXT_DISK_SCAN: AtomicU64 = AtomicU64::new(1);
 
 fn clipboard_sequence_matches(cached: Option<u32>, current: Option<u32>) -> bool {
     cached.is_none() || cached == current
+}
+
+fn merge_pin_changes(mut pins: Vec<PathBuf>, changes: &[(PathBuf, bool)]) -> Vec<PathBuf> {
+    for (path, pinned) in changes {
+        if *pinned {
+            if !pins.iter().any(|existing| util::paths_equal(existing, path)) {
+                pins.push(path.clone());
+            }
+        } else {
+            pins.retain(|existing| !util::paths_equal(existing, path));
+        }
+    }
+    pins
 }
 
 /// egui's logical matching normalizes Ctrl on Windows/Linux and Command on macOS.
@@ -318,7 +336,11 @@ impl App {
             active: 0,
             next_tab_id: 1,
             drives: crate::fs::drives::cached(),
+            portable_devices: Vec::new(),
+            last_device_refresh: Instant::now(),
             pins,
+            pending_pin_changes: Vec::new(),
+            pins_loaded: false,
             recent: Vec::new(),
             clip: None,
             tree: NavTree::default(),
@@ -555,17 +577,28 @@ impl App {
             crate::ui::fonts::reinstall(ctx, self.s.font_family);
         }
         let dark = self.is_dark(ctx);
-        let seed = theme::seed_color(self.s.accent);
+        let seed = theme::seed_color(self.s.accent, dark);
         let effect = self.s.window_effect(dark);
-        let key = (dark, seed, effect, self.s.corner_style);
+        let key = (dark, seed, self.s.accent, effect, self.s.corner_style);
         if self.theme_key == Some(key) {
             return;
         }
         self.theme_key = Some(key);
-        self.pal = theme::palette(seed, dark);
+        self.pal = if self.s.accent == Accent::Automatic {
+            theme::automatic_palette(dark)
+        } else {
+            theme::palette(seed, dark)
+        };
         let window_effect_active = cfg!(windows)
             && effect.mode != crate::settings::WindowEffectMode::Disabled;
-        theme::apply_window_effect_surfaces(&mut self.pal, window_effect_active);
+        theme::apply_window_effect_surfaces(
+            &mut self.pal,
+            if window_effect_active {
+                effect.mode
+            } else {
+                crate::settings::WindowEffectMode::Disabled
+            },
+        );
         // Set egui's theme first, then install the final app palette once.
         // Window effects are a single native HWND backdrop; the root surfaces
         // are cleared only to let that effect show through the app client area.
@@ -1042,6 +1075,12 @@ impl App {
 
     pub fn process_events(&mut self, ctx: &egui::Context) {
         self.poll_updater(ctx);
+        if matches!(self.tab().loc, Location::ThisPc)
+            && self.last_device_refresh.elapsed() >= Duration::from_secs(8)
+        {
+            self.last_device_refresh = Instant::now();
+            crate::fs::drives::refresh_async();
+        }
         // Process a bounded number of worker messages per frame. A large
         // directory can enqueue many 4K-entry batches; draining thousands at
         // once steals time from input and window animation. events::drain
@@ -1161,6 +1200,7 @@ impl App {
                     self.tree.children.insert(path, dirs);
                 }
                 AppEvent::Drives(d) => self.drives = d,
+                AppEvent::PortableDevices(devices) => self.portable_devices = devices,
                 AppEvent::OpFinished {
                     error,
                     refresh,
@@ -1253,11 +1293,17 @@ impl App {
                     }
                 }
                 AppEvent::Toast(s) => self.toast(s),
-                AppEvent::ExplorerPins(res) => self.import_explorer_pins(res),
+                AppEvent::ExplorerPins(res) => {
+                    self.import_explorer_pins(res);
+                    ctx.request_repaint();
+                }
                 AppEvent::Quick { req, entries } => crate::ui::palette::on_results(self, req, entries),
                 AppEvent::Fonts(list) => crate::ui::fonts::add_fallbacks(ctx, list),
                 AppEvent::DbStartupData { pins, recent, thumb_count, jobs } => {
-                    self.pins = pins.into_iter().map(PathBuf::from).collect();
+                    let loaded_pins = pins.into_iter().map(PathBuf::from).collect();
+                    self.pins = merge_pin_changes(loaded_pins, &self.pending_pin_changes);
+                    self.pending_pin_changes.clear();
+                    self.pins_loaded = true;
                     self.recent = recent;
                     self.thumb_count = thumb_count.max(0);
                     if self.s.copy_resume
@@ -1665,13 +1711,18 @@ impl App {
             }
             Cmd::Pin(p) => {
                 if !self.pins.iter().any(|x| util::paths_equal(x, &p)) {
-                    self.pins.push(p);
+                    self.pins.push(p.clone());
+                    self.record_pin_change(p, true);
                     self.save_pins();
                 }
             }
             Cmd::Unpin(p) => {
+                let was_pinned = self.pins.iter().any(|x| util::paths_equal(x, &p));
                 self.pins.retain(|x| !util::paths_equal(x, &p));
-                self.save_pins();
+                if was_pinned {
+                    self.record_pin_change(p, false);
+                    self.save_pins();
+                }
             }
             Cmd::SetView(mode) => {
                 self.tab_mut().mode = mode;
@@ -1781,15 +1832,32 @@ impl App {
                 }
             }
             Cmd::SendBluetooth(paths) => {
-                match crate::platform::send_to_bluetooth(&paths) {
-                    Ok(()) => self.toast(t("Bluetooth File Transfer opened")),
-                    Err(e) => self.error(t("Send to Bluetooth"), e),
+                if paths.is_empty() {
+                    self.error(
+                        t("Send to Bluetooth"),
+                        t("Select files to send").to_string(),
+                    );
+                } else if crate::platform::has_native_context_menu() {
+                    // The Windows shell Send to handler needs the selected
+                    // paths. Defer its context menu until egui closes ours.
+                    self.native_menu_pending = Some(paths);
+                    self.toast(t("Choose Bluetooth File Transfer from Send to"));
+                } else {
+                    self.error(
+                        t("Send to Bluetooth"),
+                        t("Only available on Windows").to_string(),
+                    );
                 }
             }
             Cmd::CreateDesktopShortcuts(paths) => {
                 match crate::platform::create_desktop_shortcuts(&paths) {
                     Ok(count) => self.toast(&format!("{} {}", count, t("Desktop shortcuts created"))),
                     Err(e) => self.error(t("Create desktop shortcut"), e),
+                }
+            }
+            Cmd::OpenPortableDevice(device) => {
+                if let Err(error) = crate::platform::open_portable_device(&device) {
+                    self.error(t("Portable device"), error);
                 }
             }
             Cmd::DefaultFileManager { set, machine } => {
@@ -2004,7 +2072,8 @@ impl App {
         let mut n_folders = 0;
         for f in folders {
             if !self.pins.iter().any(|x| util::paths_equal(x, &f)) {
-                self.pins.push(f);
+                self.pins.push(f.clone());
+                self.record_pin_change(f, true);
                 n_folders += 1;
             }
         }
@@ -2038,6 +2107,20 @@ impl App {
     pub fn request_tree(&mut self, p: &Path) {
         if !self.tree.children.contains_key(p) && self.tree.requested.insert(p.to_path_buf()) {
             listing::request_tree_children(p.to_path_buf());
+        }
+    }
+
+    fn record_pin_change(&mut self, path: PathBuf, pinned: bool) {
+        if self.pins_loaded {
+            return;
+        }
+        if let Some((_, current)) = self.pending_pin_changes
+            .iter_mut()
+            .find(|(existing, _)| util::paths_equal(existing, &path))
+        {
+            *current = pinned;
+        } else {
+            self.pending_pin_changes.push((path, pinned));
         }
     }
 
@@ -2186,7 +2269,31 @@ impl App {
     /// `Response::drag_started_by` event, which may be missed when a pointer
     /// leaves an undecorated native viewport.
     pub fn advance_file_drag(&mut self, ctx: &egui::Context) {
-        let Some(candidate) = self.drag_candidate.clone() else { return };
+        let released = ctx.input(|i| i.pointer.button_released(egui::PointerButton::Primary));
+        if released {
+            let dest = self.drop_hover_target.take();
+            let candidate = self.drag_candidate.take();
+            let payload = egui::DragAndDrop::take_payload::<DragPayload>(ctx)
+                .map(|payload| payload.as_ref().clone())
+                .or_else(|| {
+                    let candidate = candidate?;
+                    let pointer = ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()));
+                    let distance = crate::platform::cursor_distance_from_client(
+                        candidate.start,
+                        ctx.pixels_per_point(),
+                    )
+                    .or_else(|| pointer.map(|pos| pos.distance(candidate.start)))
+                    .unwrap_or(0.0);
+                    (distance > 4.0).then_some(candidate.payload)
+                });
+            if let (Some(dest), Some(payload)) = (dest, payload) {
+                let modifiers = ctx.input(|i| i.modifiers);
+                let copy = crate::ui::content::should_copy_on_drop(&payload.paths, &dest, modifiers);
+                self.cmds.push(Cmd::Drop { paths: payload.paths, dest, copy });
+            }
+            self.drag_out_pending = None;
+        }
+        let Some(candidate) = self.drag_candidate.as_ref() else { return };
         let (egui_down, pointer, escape) = ctx.input(|i| (
             i.pointer.button_down(egui::PointerButton::Primary),
             i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
@@ -2207,6 +2314,7 @@ impl App {
         if distance <= 4.0 {
             return;
         }
+        let candidate = self.drag_candidate.take().expect("drag candidate was just checked");
         if candidate.select_source_on_start {
             if let Some(ti) = self.tabs.iter().position(|tab| tab.id == candidate.tab_id) {
                 self.tabs[ti].select_only(candidate.source_index);
@@ -2216,7 +2324,6 @@ impl App {
         }
         self.drag_out_pending = Some(candidate.payload.clone());
         egui::DragAndDrop::set_payload(ctx, candidate.payload);
-        self.drag_candidate = None;
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
         ctx.request_repaint();
     }
@@ -2643,5 +2750,34 @@ mod clipboard_sequence_tests {
     #[test]
     fn platforms_without_a_sequence_number_keep_the_in_process_clipboard() {
         assert!(clipboard_sequence_matches(None, None));
+    }
+}
+
+#[cfg(test)]
+mod pin_merge_tests {
+    use super::merge_pin_changes;
+    use std::path::PathBuf;
+
+    #[test]
+    fn startup_pins_preserve_imports_and_user_unpins() {
+        let changes = vec![
+            (PathBuf::from(r"C:\Imported"), true),
+            (PathBuf::from(r"C:\Removed"), false),
+        ];
+        let merged = merge_pin_changes(
+            vec![PathBuf::from(r"C:\Existing"), PathBuf::from(r"C:\Removed")],
+            &changes,
+        );
+        assert_eq!(
+            merged,
+            vec![PathBuf::from(r"C:\Existing"), PathBuf::from(r"C:\Imported")]
+        );
+    }
+
+    #[test]
+    fn pin_merge_deduplicates_paths_case_insensitively() {
+        let changes = vec![(PathBuf::from(r"c:\existing"), true)];
+        let merged = merge_pin_changes(vec![PathBuf::from(r"C:\Existing")], &changes);
+        assert_eq!(merged, vec![PathBuf::from(r"C:\Existing")]);
     }
 }

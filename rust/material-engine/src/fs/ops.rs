@@ -1223,6 +1223,24 @@ mod tests {
     }
 
     #[test]
+    fn move_transfer_removes_the_source_after_placing_it_in_destination() {
+        let d = tmpdir("move");
+        let source = d.join("source");
+        let dest = d.join("destination");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let src = source.join("move-me.txt");
+        std::fs::write(&src, b"move").unwrap();
+
+        let st = new_state(OpKind::Move, String::new(), 1, None);
+        transfer(vec![src.clone()], dest.clone(), true, false, &st).unwrap();
+
+        assert!(!src.exists());
+        assert_eq!(std::fs::read(dest.join("move-me.txt")).unwrap(), b"move");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn transfer_continues_after_failed_file() {
         let d = tmpdir("skip");
         let src_dir = d.join("src");

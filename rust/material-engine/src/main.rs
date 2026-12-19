@@ -414,6 +414,7 @@ impl eframe::App for Shell {
         // reflects clicks in this frame. This prevents stale TextEdit focus
         // from swallowing file operations such as Ctrl+V or Ctrl+Z.
         app.text_input_focused = false;
+        app.drop_hover_target = None;
         ui::root(app, ui);
         app.advance_file_drag(&ctx);
         if first_frame { startup::log("first frame: root explorer UI painted"); }

@@ -169,6 +169,14 @@ pub fn list_drives() -> Vec<DriveInfo> {
     out
 }
 
+pub fn list_portable_devices() -> Vec<crate::model::PortableDeviceInfo> {
+    Vec::new()
+}
+
+pub fn open_portable_device(_device: &crate::model::PortableDeviceInfo) -> Result<(), String> {
+    Err(crate::i18n::t("Only available on Windows").to_string())
+}
+
 fn statvfs(path: &str) -> Option<(u64, u64)> {
     let c = std::ffi::CString::new(path).ok()?;
     unsafe {
@@ -364,10 +372,6 @@ pub fn apply_window_effect(
 ) {}
 
 pub fn custom_titlebar_ready() -> bool { true }
-
-pub fn send_to_bluetooth(_paths: &[PathBuf]) -> Result<(), String> {
-    Err("Bluetooth file transfer is only available on Windows".into())
-}
 
 pub fn create_desktop_shortcuts(_paths: &[PathBuf]) -> Result<usize, String> {
     Err("Desktop shortcuts are only available on Windows".into())

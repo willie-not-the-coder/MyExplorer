@@ -450,6 +450,18 @@ fn handle_item(app: &mut App, ui: &Ui, resp: &Response, idx: u32, o: &Opts) {
         let e = &app.tabs[ti].entries[idx as usize];
         (e.is_dir, e.path.clone())
     };
+    if (egui::DragAndDrop::has_payload_of_type::<DragPayload>(ui.ctx()) || app.drag_candidate.is_some())
+        && resp.contains_pointer()
+    {
+        let dest = if is_dir {
+            Some(path.clone())
+        } else {
+            app.tabs[ti].loc.target_dir().map(Path::to_path_buf)
+        };
+        if let Some(dest) = dest {
+            app.drop_hover_target = Some(dest);
+        }
+    }
     let can_rename = !matches!(app.tabs[ti].loc, Location::RecycleBin | Location::Archive { .. })
         && !app.tabs[ti].entries[idx as usize].is_virtual();
     let (primary_pressed, primary_down, pointer_pos) = ui.input(|i| {
@@ -564,35 +576,29 @@ fn handle_item(app: &mut App, ui: &Ui, resp: &Response, idx: u32, o: &Opts) {
         }
     }
     if resp.drag_started_by(egui::PointerButton::Primary)
-        && app.drag_candidate.is_none()
         && !matches!(app.tabs[ti].loc, Location::RecycleBin | Location::ThisPc | Location::Archive { .. })
         && !app.tabs[ti].entries[idx as usize].is_virtual()
     {
-        if !app.tabs[ti].is_selected(idx) {
-            app.tabs[ti].select_only(idx);
-        }
-        let payload = DragPayload { paths: app.tabs[ti].selected_paths() };
+        let candidate = app
+            .drag_candidate
+            .take()
+            .filter(|candidate| candidate.tab_id == app.tabs[ti].id && candidate.source_index == idx);
+        let payload = if let Some(candidate) = candidate {
+            if candidate.select_source_on_start {
+                app.tabs[ti].select_only(idx);
+            }
+            candidate.payload
+        } else {
+            if !app.tabs[ti].is_selected(idx) {
+                app.tabs[ti].select_only(idx);
+            }
+            DragPayload {
+                paths: app.tabs[ti].selected_paths(),
+            }
+        };
         if !payload.paths.is_empty() {
             app.drag_out_pending = Some(payload.clone());
             egui::DragAndDrop::set_payload(ui.ctx(), payload);
-        }
-    }
-    // Drop target: folders receive into themselves, files into the current folder.
-    if let Some(payload) = resp.dnd_release_payload::<DragPayload>() {
-        app.drag_candidate = None;
-        app.drag_out_pending = None;
-        let dest = if is_dir {
-            Some(path.clone())
-        } else {
-            app.tabs[ti].loc.target_dir().map(Path::to_path_buf)
-        };
-        if let Some(dest) = dest {
-            let copy = should_copy_on_drop(&payload.paths, &dest, mods);
-            app.cmds.push(Cmd::Drop {
-                paths: payload.paths.clone(),
-                dest,
-                copy,
-            });
         }
     }
     resp.context_menu(|ui| menus::item_menu(app, ui));
@@ -760,17 +766,11 @@ fn background(app: &mut App, ui: &Ui, bg: &Response, geo: &Geo, n: usize) {
         app.update_preview();
     }
     if !rename_active {
-        if let Some(payload) = bg.dnd_release_payload::<DragPayload>() {
-            app.drag_candidate = None;
-            app.drag_out_pending = None;
-            if let Some(dest) = app.tabs[ti].loc.target_dir().map(Path::to_path_buf) {
-                let copy = should_copy_on_drop(&payload.paths, &dest, mods);
-                app.cmds.push(Cmd::Drop {
-                    paths: payload.paths.clone(),
-                    dest,
-                    copy,
-                });
-            }
+        if app.drop_hover_target.is_none()
+            && (egui::DragAndDrop::has_payload_of_type::<DragPayload>(ui.ctx()) || app.drag_candidate.is_some())
+            && bg.contains_pointer()
+        {
+            app.drop_hover_target = app.tabs[ti].loc.target_dir().map(Path::to_path_buf);
         }
         bg.context_menu(|ui| menus::background_menu(app, ui));
     }

@@ -1,14 +1,14 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crate::model::{DriveInfo, DriveKind, ATTR_HIDDEN, ATTR_OFFLINE, ATTR_READONLY, ATTR_SYSTEM};
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::fs::Metadata;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
-use windows::core::{s, BOOL, HSTRING, PCWSTR};
+use windows::core::{s, BOOL, HSTRING, Interface, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BI_RGB, BITMAP, BITMAPINFO,
@@ -44,22 +44,23 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
 /// and system-menu flags, producing a second minimize/maximize/close group.
 fn enforce_custom_titlebar(hwnd: HWND) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_STYLE,
-        WS_CAPTION, WS_SYSMENU, WS_MINIMIZEBOX, WS_MAXIMIZEBOX,
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
+        WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
         SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_NOACTIVATE,
     };
-    // Keep WS_THICKFRAME so the custom window remains resizable. Remove the
-    // native caption, system menu and min/max button flags; MyExplorer draws
-    // its own three controls in the tab/ribbon row. The system-menu close path
-    // is replaced by an explicit Alt+F4 handler in the Rust keyboard dispatcher.
-    let remove_native_caption = (
-        WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0
-    ) as isize;
+    // Keep minimize/system-menu styles so taskbar activation can restore the
+    // HWND, but remove the caption so only MyExplorer's client-drawn controls
+    // are visible. Force a normal taskbar app button, not a tool window.
     unsafe {
         let current = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        let updated = current & !remove_native_caption;
+        let updated = current & !(WS_CAPTION.0 as isize);
         if current != updated {
             let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, updated);
+        }
+        let exstyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let taskbar_style = (exstyle | WS_EX_APPWINDOW.0 as isize) & !(WS_EX_TOOLWINDOW.0 as isize);
+        if exstyle != taskbar_style {
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, taskbar_style);
         }
         // Force a non-client recalculation even when styles are already clear.
         // winit/DWM can cache caption-button geometry across effect and
@@ -71,8 +72,12 @@ fn enforce_custom_titlebar(hwnd: HWND) {
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
         );
         let actual = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        if actual & remove_native_caption != 0 {
-            crate::startup::log("custom titlebar verification failed: native caption/button style bits remain set");
+        let actual_exstyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if actual & (WS_CAPTION.0 as isize) != 0
+            || actual_exstyle & WS_EX_APPWINDOW.0 as isize == 0
+            || actual_exstyle & WS_EX_TOOLWINDOW.0 as isize != 0
+        {
+            crate::startup::log("custom titlebar/taskbar style verification failed");
         }
     }
 }
@@ -554,16 +559,39 @@ pub fn get_clipboard_files() -> Option<(Vec<PathBuf>, bool)> {
 // Shell thumbnails / icons (same source as Explorer: the Windows thumbnail cache)
 
 thread_local! {
-    static COM_INIT: Cell<bool> = const { Cell::new(false) };
+    static COM_INIT: RefCell<ComThreadState> = const {
+        RefCell::new(ComThreadState { attempted: false, initialized: false })
+    };
+}
+
+struct ComThreadState {
+    attempted: bool,
+    initialized: bool,
+}
+
+impl Drop for ComThreadState {
+    fn drop(&mut self) {
+        if self.initialized {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
 }
 
 pub fn init_com_for_thread() {
     COM_INIT.with(|c| {
-        if !c.get() {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let mut state = c.borrow_mut();
+        if !state.attempted {
+            state.attempted = true;
+            let result =
+                unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+            if result.is_ok() {
+                state.initialized = true;
+            } else {
+                crate::startup::log(format!(
+                    "COM apartment initialization failed: {}",
+                    result.message()
+                ));
             }
-            c.set(true);
         }
     });
 }
@@ -733,6 +761,78 @@ pub fn list_drives() -> Vec<DriveInfo> {
         }
     }
     out
+}
+
+/// Enumerate non-filesystem children of This PC, including MTP phones.
+pub fn list_portable_devices() -> Vec<crate::model::PortableDeviceInfo> {
+    use windows::Win32::UI::Shell::{
+        BHID_EnumItems, FOLDERID_ComputerFolder, IEnumShellItems, IShellItem,
+        KF_FLAG_DEFAULT, SHGetKnownFolderItem, SIGDN_DESKTOPABSOLUTEPARSING,
+        SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY,
+    };
+
+    init_com_for_thread();
+    unsafe {
+        let computer: IShellItem = match SHGetKnownFolderItem(
+            &FOLDERID_ComputerFolder,
+            KF_FLAG_DEFAULT,
+            None,
+        ) {
+            Ok(item) => item,
+            Err(error) => {
+                crate::startup::log(format!("could not enumerate This PC shell items: {error}"));
+                return Vec::new();
+            }
+        };
+        let items: IEnumShellItems = match computer.BindToHandler(None, &BHID_EnumItems) {
+            Ok(items) => items,
+            Err(error) => {
+                crate::startup::log(format!("could not enumerate This PC devices: {error}"));
+                return Vec::new();
+            }
+        };
+        let mut devices = Vec::new();
+        loop {
+            let mut item: [Option<IShellItem>; 1] = [None];
+            let mut fetched = 0;
+            if items.Next(&mut item, Some(&mut fetched)).is_err() || fetched == 0 {
+                break;
+            }
+            let Some(item) = item[0].take() else { continue };
+            if let Ok(filesystem_path) = item.GetDisplayName(SIGDN_FILESYSPATH) {
+                windows::Win32::System::Com::CoTaskMemFree(Some(
+                    filesystem_path.0 as *const core::ffi::c_void,
+                ));
+                continue;
+            }
+            let Ok(display_name) = item.GetDisplayName(SIGDN_NORMALDISPLAY) else {
+                continue;
+            };
+            let name = display_name.to_string().unwrap_or_default();
+            windows::Win32::System::Com::CoTaskMemFree(Some(
+                display_name.0 as *const core::ffi::c_void,
+            ));
+            let Ok(parsing_name_ptr) = item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) else {
+                continue;
+            };
+            let parsing_name = parsing_name_ptr.to_string().unwrap_or_default();
+            windows::Win32::System::Com::CoTaskMemFree(Some(
+                parsing_name_ptr.0 as *const core::ffi::c_void,
+            ));
+            if !name.is_empty() && !parsing_name.is_empty() {
+                devices.push(crate::model::PortableDeviceInfo { name, parsing_name });
+            }
+        }
+        devices
+    }
+}
+
+pub fn open_portable_device(device: &crate::model::PortableDeviceInfo) -> Result<(), String> {
+    std::process::Command::new("explorer.exe")
+        .arg(&device.parsing_name)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Could not open {} in Windows Explorer: {error}", device.name))
 }
 
 /// Read the user's AppsUseLightTheme preference before the first eframe
@@ -957,11 +1057,27 @@ pub fn set_main_window(hwnd: isize) {
     MAIN_HWND.store(hwnd, Ordering::Relaxed);
     // Borderless window: ask DWM for Windows 11 rounded corners and the
     // native drop shadow (errors are ignored on older Windows versions).
-    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    };
     let h = HWND(hwnd as *mut core::ffi::c_void);
     enforce_custom_titlebar(h);
     install_main_window_work_area_subclass(h);
     unsafe {
+        // Keep taskbar hover previews on DWM's live window surface instead of
+        // an iconic bitmap, which can remain black or stale after a swapchain
+        // transparency transition.
+        let live_preview = BOOL(0);
+        for attribute in [DWMWINDOWATTRIBUTE(7), DWMWINDOWATTRIBUTE(10)] {
+            if let Err(error) = DwmSetWindowAttribute(
+                h,
+                attribute,
+                &live_preview as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&live_preview) as u32,
+            ) {
+                crate::startup::log(format!("DWM live taskbar preview setting failed: {error}"));
+            }
+        }
         // Native corner preferences are supported on Windows 11 and later.
         if windows_build_number() >= 22_000 {
             let pref = DWMWCP_ROUND;
@@ -991,12 +1107,9 @@ pub fn custom_titlebar_ready() -> bool {
     unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) & forbidden == 0 }
 }
 
-/// Apply the Windows effects offered by flutter_acrylic to MyExplorer's HWND.
-/// This is a native Rust/Win32 adaptation of the plugin's Windows backend:
-/// Disabled=0, Solid=1, Transparent=2, Aero=3, Acrylic=4. The separate
-/// Colors mode uses the same state 1 with a user-selected tint. Mica and
-/// Tabbed are intentionally not supported. Newer Windows 11 builds use the same
-/// Desktop Acrylic DWM path as flutter_acrylic; older builds use AccentPolicy.
+/// Apply flutter_acrylic v0.0.1's AccentPolicy effects to MyExplorer's HWND.
+/// The plugin's five effect indices map directly to ACCENT_STATE; Colors is a
+/// MyExplorer custom-tint variant of Solid.
 pub fn apply_window_effect(
     effect: crate::settings::WindowEffectSettings,
     dark: bool,
@@ -1004,12 +1117,10 @@ pub fn apply_window_effect(
     maximized: bool,
 ) {
     use windows::Win32::Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
-        DWMWINDOWATTRIBUTE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+        DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
     };
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    use windows::Win32::UI::Controls::MARGINS;
 
     let raw = MAIN_HWND.load(Ordering::Relaxed);
     if raw == 0 {
@@ -1018,10 +1129,8 @@ pub fn apply_window_effect(
     let hwnd = HWND(raw as *mut core::ffi::c_void);
     let build = windows_build_number();
     let mode = effect.mode;
-    let modern_acrylic = mode.uses_modern_dwm_acrylic(build);
-
     crate::startup::log(format!(
-        "flutter_acrylic effect apply: HWND=0x{raw:X}, mode={mode:?}, dark={dark}, build={build}, maximized={maximized}, modern_acrylic={modern_acrylic}"
+        "flutter_acrylic v0.0.1 effect apply: HWND=0x{raw:X}, mode={mode:?}, dark={dark}, build={build}, maximized={maximized}"
     ));
 
     // flutter_acrylic encodes GradientColor as AABBGGRR, not ARGB.
@@ -1059,20 +1168,6 @@ pub fn apply_window_effect(
     type SetWindowCompositionAttributeFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> BOOL;
 
     unsafe {
-        // The Dart plugin first disables any stale AccentPolicy before asking
-        // DWM for Acrylic. Do the same so switching modes cannot stack effects.
-        let mut disabled = AccentPolicy {
-            accent_state: 0,
-            accent_flags: 2,
-            gradient_color: 0,
-            animation_id: 0,
-        };
-        let mut data = WindowCompositionAttributeData {
-            attribute: 19, // WCA_ACCENT_POLICY
-            data: &mut disabled as *mut _ as *mut core::ffi::c_void,
-            size: std::mem::size_of::<AccentPolicy>(),
-        };
-
         let user32_name = HSTRING::from("user32.dll");
         let set_composition = GetModuleHandleW(PCWSTR(user32_name.as_ptr()))
             .ok()
@@ -1080,96 +1175,38 @@ pub fn apply_window_effect(
         let set_composition: Option<SetWindowCompositionAttributeFn> =
             set_composition.map(|proc| std::mem::transmute(proc));
 
-        // flutter_acrylic uses DWM Desktop Acrylic on later Windows 11 builds
-        // and AccentPolicy state 4 on earlier Windows 10/11 builds.
-        if modern_acrylic {
-            if let Some(set_attr) = set_composition {
-                let cleared = set_attr(hwnd, &mut data).as_bool();
-                crate::startup::log(format!("flutter_acrylic AccentPolicy reset before DWM Acrylic: {cleared}"));
-            }
-            let margins = MARGINS {
-                cxLeftWidth: -1,
-                cxRightWidth: -1,
-                cyTopHeight: -1,
-                cyBottomHeight: -1,
-            };
-            if let Err(error) = DwmExtendFrameIntoClientArea(hwnd, &margins) {
-                crate::startup::log(format!("flutter_acrylic Acrylic frame extension failed: {error}"));
-            }
-            let dark_flag = BOOL(if dark { 1 } else { 0 });
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark_flag as *const _ as *const core::ffi::c_void,
-                std::mem::size_of_val(&dark_flag) as u32,
-            );
-            const DWMWA_CAPTION_COLOR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(35);
-            const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
-            let no_caption_color: u32 = 0xFFFF_FFFE;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_CAPTION_COLOR,
-                &no_caption_color as *const _ as *const core::ffi::c_void,
-                std::mem::size_of_val(&no_caption_color) as u32,
-            );
-            let acrylic_backdrop: i32 = 3; // DWMSBT_TRANSIENTWINDOW / Desktop Acrylic
-            let result = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_SYSTEMBACKDROP_TYPE,
-                &acrylic_backdrop as *const _ as *const core::ffi::c_void,
-                std::mem::size_of_val(&acrylic_backdrop) as u32,
-            );
-            crate::startup::log(format!(
-                "flutter_acrylic DWM Desktop Acrylic result: accepted={}, build={build}",
-                result.is_ok()
-            ));
-            if result.is_err() {
-                if let Some(set_attr) = set_composition {
-                    let mut acrylic_fallback = AccentPolicy {
-                        accent_state: 4,
-                        accent_flags: 2,
-                        gradient_color,
-                        animation_id: 0,
-                    };
-                    data.data = &mut acrylic_fallback as *mut _ as *mut core::ffi::c_void;
-                    let accepted = set_attr(hwnd, &mut data).as_bool();
-                    crate::startup::log(format!(
-                        "flutter_acrylic DWM rejected Desktop Acrylic; AccentPolicy fallback accepted={accepted}"
-                    ));
-                }
-            }
-        } else {
-            // Clear any Acrylic system backdrop left by a previous selection,
-            // then restore non-negative frame margins before AccentPolicy.
-            const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
-            let no_backdrop: i32 = 1;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_SYSTEMBACKDROP_TYPE,
-                &no_backdrop as *const _ as *const core::ffi::c_void,
-                std::mem::size_of_val(&no_backdrop) as u32,
-            );
-            let margins = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 1 };
-            let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        // Clear any DWM system backdrop installed by prior builds; v0.0.1
+        // applies effects exclusively through SetWindowCompositionAttribute.
+        const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
+        let no_backdrop: i32 = 1;
+        if let Err(error) = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &no_backdrop as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&no_backdrop) as u32,
+        ) {
+            crate::startup::log(format!("DWM backdrop reset failed: {error}"));
+        }
 
-            // The plugin uses the five ACCENT_STATE numeric values directly.
-            // On pre-1803 Windows 10 Acrylic gracefully maps to Aero.
-            let accent_state = mode.accent_policy_state(build);
-            let mut policy = AccentPolicy {
-                accent_state,
-                accent_flags: 2,
-                gradient_color,
-                animation_id: 0,
-            };
-            data.data = &mut policy as *mut _ as *mut core::ffi::c_void;
-            if let Some(set_attr) = set_composition {
-                let accepted = set_attr(hwnd, &mut data).as_bool();
-                crate::startup::log(format!(
-                    "flutter_acrylic AccentPolicy result: mode={mode:?}, state={accent_state}, accepted={accepted}, build={build}"
-                ));
-            } else {
-                crate::startup::log("flutter_acrylic fallback unavailable: SetWindowCompositionAttribute export not found");
-            }
+        let mut policy = AccentPolicy {
+            accent_state: mode.accent_policy_state(build),
+            accent_flags: 2,
+            gradient_color,
+            animation_id: 0,
+        };
+        let mut data = WindowCompositionAttributeData {
+            attribute: 19, // WCA_ACCENT_POLICY
+            data: &mut policy as *mut _ as *mut core::ffi::c_void,
+            size: std::mem::size_of::<AccentPolicy>(),
+        };
+        if let Some(set_attr) = set_composition {
+            let accepted = set_attr(hwnd, &mut data).as_bool();
+            crate::startup::log(format!(
+                "flutter_acrylic v0.0.1 AccentPolicy result: mode={mode:?}, state={}, accepted={accepted}, build={build}",
+                policy.accent_state
+            ));
+        } else {
+            crate::startup::log("flutter_acrylic AccentPolicy unavailable: SetWindowCompositionAttribute export not found");
         }
 
         // Keep Win11 corner preference independent from the selected effect.
@@ -1196,45 +1233,70 @@ pub fn apply_window_effect(
     }
 }
 
-pub fn send_to_bluetooth(_paths: &[PathBuf]) -> Result<(), String> {
-    std::process::Command::new("fsquirt.exe")
-        .arg("-send")
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Could not open Bluetooth File Transfer: {e}"))
-}
-
 pub fn create_desktop_shortcuts(paths: &[PathBuf]) -> Result<usize, String> {
+    use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+
     if paths.is_empty() {
         return Ok(0);
     }
-    // Pass targets as distinct process arguments (no string interpolation of
-    // user paths into PowerShell code) and let WScript.Shell create .lnk files.
-    let script = r#"$ErrorActionPreference='Stop'; $desk=[Environment]::GetFolderPath('Desktop'); $ws=New-Object -ComObject WScript.Shell; foreach($target in $args){ if([string]::IsNullOrWhiteSpace($target)){continue}; $name=[IO.Path]::GetFileName($target.TrimEnd('\','/')); if([string]::IsNullOrWhiteSpace($name)){$name='Shortcut'}; $out=Join-Path $desk ($name+'.lnk'); $n=2; while(Test-Path -LiteralPath $out){$out=Join-Path $desk (('{0} ({1}).lnk' -f $name,$n));$n++}; $sc=$ws.CreateShortcut($out); $sc.TargetPath=$target; $sc.WorkingDirectory=[IO.Path]::GetDirectoryName($target); $sc.Save() }"#;
-    let mut cmd = std::process::Command::new("powershell.exe");
-    cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        script,
-    ]);
-    for path in paths {
-        cmd.arg(path);
+    let desktop = dirs::desktop_dir()
+        .ok_or_else(|| crate::i18n::t("Could not locate the Desktop folder").to_string())?;
+    if !desktop.is_dir() {
+        return Err(format!("Desktop folder does not exist: {}", desktop.display()));
     }
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Could not start the shortcut creator: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            format!("Shortcut creation exited with {}", output.status)
-        } else {
-            stderr
-        });
+    init_com_for_thread();
+    unsafe {
+        let mut created = 0;
+        for target in paths {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
+                .map_err(|error| {
+                    format!(
+                        "Could not create shortcut for {}: {error}",
+                        target.display()
+                    )
+                })?;
+            let target_wide = wide(target.as_os_str());
+            link.SetPath(PCWSTR(target_wide.as_ptr()))
+                .map_err(|error| {
+                    format!(
+                        "Could not set shortcut target {}: {error}",
+                        target.display()
+                    )
+                })?;
+            if let Some(parent) = target.parent() {
+                let parent_wide = wide(parent.as_os_str());
+                link.SetWorkingDirectory(PCWSTR(parent_wide.as_ptr()))
+                    .map_err(|error| {
+                        format!(
+                            "Could not set shortcut folder {}: {error}",
+                            target.display()
+                        )
+                    })?;
+            }
+            let persist: IPersistFile = link.cast().map_err(|error| {
+                format!("Could not save shortcut for {}: {error}", target.display())
+            })?;
+
+            let base = target.file_name().unwrap_or(std::ffi::OsStr::new("Shortcut"));
+            let mut filename = base.to_os_string();
+            filename.push(".lnk");
+            let mut output = desktop.join(&filename);
+            let mut suffix = 2u32;
+            while output.exists() {
+                filename = base.to_os_string();
+                filename.push(format!(" ({suffix}).lnk"));
+                output = desktop.join(&filename);
+                suffix += 1;
+            }
+            let output_wide = wide(output.as_os_str());
+            persist
+                .Save(PCWSTR(output_wide.as_ptr()), true)
+                .map_err(|error| format!("Could not save shortcut {}: {error}", output.display()))?;
+            created += 1;
+        }
+        Ok(created)
     }
-    Ok(paths.len())
 }
 
 pub fn has_native_context_menu() -> bool {

@@ -227,7 +227,8 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
         });
         x += 30.0;
     }
-    let drag_active = egui::DragAndDrop::has_payload_of_type::<DragPayload>(ui.ctx());
+    let drag_active = egui::DragAndDrop::has_payload_of_type::<DragPayload>(ui.ctx())
+        || app.drag_candidate.is_some();
     for (i, s) in segs.iter().enumerate().skip(start) {
         if i > start || start > 0 {
             // Chevron: dropdown with sub-folders of the previous segment.
@@ -246,8 +247,11 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
         let r = Rect::from_min_size(pos2(x, bar.min.y + 4.0), vec2(w, bar.height() - 8.0));
         let resp = ui.interact(r, Id::new(("crumb", i)), Sense::click());
         let last = i + 1 == segs.len();
-        let is_drop = drag_active && resp.contains_pointer() && matches!(s.loc, Location::Folder(_)) && !last;
+        let is_drop = drag_active && resp.contains_pointer() && matches!(s.loc, Location::Folder(_));
         if is_drop {
+            if let Location::Folder(dest) = &s.loc {
+                app.drop_hover_target = Some(dest.clone());
+            }
             painter.rect_filled(r, widgets::ui_radius(12), p.primary_container);
         } else if resp.hovered() {
             painter.rect_filled(r, widgets::ui_radius(12), p.hover());
@@ -256,19 +260,6 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
         painter.galley(pos2(r.min.x + 8.0, r.center().y - g.size().y / 2.0), g, p.on_surface);
         if resp.clicked() && !last {
             app.cmds.push(Cmd::Navigate(s.loc.clone()));
-        }
-        if let (Some(payload), Location::Folder(dest)) = (resp.dnd_release_payload::<DragPayload>(), &s.loc) {
-            app.drag_out_pending = None;
-            let copy = crate::ui::content::should_copy_on_drop(
-                &payload.paths,
-                dest,
-                ui.input(|i| i.modifiers),
-            );
-            app.cmds.push(Cmd::Drop {
-                paths: payload.paths.clone(),
-                dest: dest.clone(),
-                copy,
-            });
         }
         let mut pasted_address = None;
         resp.context_menu(|ui| address_context_menu(ui, &address, &mut pasted_address));

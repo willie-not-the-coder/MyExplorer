@@ -59,10 +59,8 @@ pub enum CornerStyle {
     Square,
 }
 
-/// Window effects adapted from the uploaded `flutter_acrylic` Windows plugin.
-/// `Colors` preserves MyExplorer's custom-color option, while `Solid` is the
-/// plugin's native ACCENT_ENABLE_GRADIENT mode with its theme tint. Mica and
-/// Tabbed remain excluded.
+/// Window effects implemented from flutter_acrylic v0.0.1's Windows
+/// AccentPolicy API. `Colors` retains MyExplorer's custom-tint extension.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WindowEffectMode {
     #[default]
@@ -74,9 +72,9 @@ pub enum WindowEffectMode {
     Acrylic,
 }
 
-/// Default flutter_acrylic tint colors from its Windows example, in sRGBA order.
+/// Flutter Acrylic theme tints in sRGBA order; keep the light tint near white.
 pub fn flutter_acrylic_tint(dark: bool) -> [u8; 4] {
-    if dark { [34, 34, 34, 204] } else { [221, 221, 221, 34] }
+    if dark { [34, 34, 34, 204] } else { [248, 248, 248, 34] }
 }
 
 impl WindowEffectMode {
@@ -98,13 +96,6 @@ impl WindowEffectMode {
             Self::Aero => "Aero",
             Self::Acrylic => "Acrylic",
         }
-    }
-
-    /// The Flutter Acrylic Windows plugin applies Desktop Acrylic through DWM
-    /// on newer Windows 11 builds and falls back to AccentPolicy on earlier
-    /// Windows versions. Mica and Tabbed values are intentionally omitted.
-    pub fn uses_modern_dwm_acrylic(self, windows_build: u32) -> bool {
-        self == Self::Acrylic && windows_build >= 22_523
     }
 
     /// ACCENT_STATE values used by flutter_acrylic's Windows plugin. Acrylic
@@ -173,6 +164,7 @@ pub enum CopyEngine {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Accent {
+    Automatic,
     System,
     Rgb(u8, u8, u8),
 }
@@ -450,6 +442,7 @@ fn migrate_legacy_material_settings(
         _ => return false,
     };
     let accent_color = match settings.accent {
+        Accent::Automatic => [64, 64, 64, 255],
         Accent::Rgb(r, g, b) => [r, g, b, 255],
         Accent::System => [11, 87, 208, 255],
     };
@@ -657,9 +650,9 @@ mod window_effect_migration_tests {
     }
 
     #[test]
-    fn flutter_acrylic_dark_and_light_tints_match_the_donor_example() {
+    fn flutter_acrylic_tints_preserve_the_dark_default_and_whiten_light_mode() {
         assert_eq!(flutter_acrylic_tint(true), [34, 34, 34, 204]);
-        assert_eq!(flutter_acrylic_tint(false), [221, 221, 221, 34]);
+        assert_eq!(flutter_acrylic_tint(false), [248, 248, 248, 34]);
     }
 
     #[test]
@@ -735,8 +728,12 @@ mod window_effect_migration_tests {
         assert_eq!(WindowEffectMode::Aero.accent_policy_state(26_100), 3);
         assert_eq!(WindowEffectMode::Acrylic.accent_policy_state(22_000), 4);
         assert_eq!(WindowEffectMode::Acrylic.accent_policy_state(16_299), 3);
-        assert!(WindowEffectMode::Acrylic.uses_modern_dwm_acrylic(22_523));
-        assert!(!WindowEffectMode::Acrylic.uses_modern_dwm_acrylic(22_000));
-        assert!(!WindowEffectMode::Aero.uses_modern_dwm_acrylic(26_100));
+    }
+
+    #[test]
+    fn light_solid_effect_uses_a_near_white_tint() {
+        let [r, g, b, alpha] = flutter_acrylic_tint(false);
+        assert!(r >= 240 && g >= 240 && b >= 240);
+        assert_eq!(alpha, 34);
     }
 }
