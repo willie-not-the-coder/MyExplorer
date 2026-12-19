@@ -1057,11 +1057,27 @@ pub fn set_main_window(hwnd: isize) {
     MAIN_HWND.store(hwnd, Ordering::Relaxed);
     // Borderless window: ask DWM for Windows 11 rounded corners and the
     // native drop shadow (errors are ignored on older Windows versions).
-    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    };
     let h = HWND(hwnd as *mut core::ffi::c_void);
     enforce_custom_titlebar(h);
     install_main_window_work_area_subclass(h);
     unsafe {
+        // Keep taskbar hover previews on DWM's live window surface instead of
+        // an iconic bitmap, which can remain black or stale after a swapchain
+        // transparency transition.
+        let live_preview = BOOL(0);
+        for attribute in [DWMWINDOWATTRIBUTE(7), DWMWINDOWATTRIBUTE(10)] {
+            if let Err(error) = DwmSetWindowAttribute(
+                h,
+                attribute,
+                &live_preview as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&live_preview) as u32,
+            ) {
+                crate::startup::log(format!("DWM live taskbar preview setting failed: {error}"));
+            }
+        }
         // Native corner preferences are supported on Windows 11 and later.
         if windows_build_number() >= 22_000 {
             let pref = DWMWCP_ROUND;
