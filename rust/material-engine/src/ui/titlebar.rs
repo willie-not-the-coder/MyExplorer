@@ -107,28 +107,40 @@ fn tab_ui(app: &mut App, ui: &mut Ui, i: usize, r: Rect, hit: Rect) {
     }
     let painter = ui.painter();
     let tab_radius = widgets::ui_radius(10);
-    if active {
+    let active_t = ui.ctx().animate_bool_with_time(id.with("active-fill"), active, 0.18);
+    if active_t > 0.0 || resp.hovered() {
+        let inactive_fill = if resp.hovered() {
+            blend(strip_color(&p), p.on_surface, 0.07)
+        } else {
+            strip_color(&p)
+        };
+        let fill = blend(inactive_fill, p.primary_container, active_t);
         let selected = r.shrink2(vec2(2.0, 2.0));
-        painter.rect_filled(selected, tab_radius, p.primary_container);
-        painter.rect_stroke(
-            selected,
-            tab_radius,
-            egui::Stroke::new(1.0, p.primary.gamma_multiply(0.35)),
-            egui::StrokeKind::Inside,
-        );
-    } else if resp.hovered() {
-        painter.rect_filled(r.shrink2(vec2(2.0, 3.0)), widgets::ui_radius(8), blend(strip_color(&p), p.on_surface, 0.07));
+        painter.rect_filled(selected, tab_radius, fill);
+        if active_t > 0.0 {
+            painter.rect_stroke(
+                selected,
+                tab_radius,
+                egui::Stroke::new(1.0, p.primary.gamma_multiply(active_t * 0.35)),
+                egui::StrokeKind::Inside,
+            );
+        }
     } else if i + 1 != app.active && i + 1 < app.tabs.len() {
         painter.vline(r.max.x + 1.0, r.y_range().shrink(10.0), egui::Stroke::new(1.0, p.outline_variant));
     }
-    let tab_fg = if active { p.on_primary_container } else { p.on_surface };
+    let tab_fg = blend(p.on_surface, p.on_primary_container, active_t);
     let (icon, color) = location_icon(&app.tabs[i].loc);
+    let icon_color = blend(
+        color.unwrap_or(p.on_surface_variant),
+        p.on_primary_container,
+        active_t,
+    );
     icons::paint(
         painter,
         pos2(r.min.x + 20.0, r.center().y),
         icon,
         17.0,
-        if active { p.on_primary_container } else { color.unwrap_or(p.on_surface_variant) },
+        icon_color,
     );
     let title = match app.tabs[i].loc.path() {
         // Folder option "Display the full path in the title bar".
