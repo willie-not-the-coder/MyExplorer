@@ -6,7 +6,7 @@ use crate::model::Location;
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme::{self, blend};
 use crate::ui::widgets;
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, Rect, ResizeDirection, Sense, Ui, ViewportCommand};
+use egui::{pos2, vec2, Align2, Color32, Rect, ResizeDirection, Sense, Ui, ViewportCommand};
 
 pub const HEIGHT: f32 = 37.8;
 
@@ -107,24 +107,29 @@ fn tab_ui(app: &mut App, ui: &mut Ui, i: usize, r: Rect, hit: Rect) {
     }
     let painter = ui.painter();
     let tab_radius = widgets::ui_radius(10);
-    let radius = CornerRadius { nw: tab_radius, ne: tab_radius, sw: 0, se: 0 };
     if active {
-        painter.rect_filled(r, radius, p.bg);
-        // Inverted corners so the tab flows into the toolbar.
-        let s = 8.0;
-        for (cx, dir) in [(r.min.x, -1.0f32), (r.max.x, 1.0)] {
-            let corner = Rect::from_min_size(pos2(if dir < 0.0 { cx - s } else { cx }, r.max.y - s), vec2(s, s));
-            painter.rect_filled(corner, 0, p.bg);
-            let center = pos2(if dir < 0.0 { cx - s } else { cx + s }, r.max.y - s);
-            painter.circle_filled(center, s, strip_color(&p));
-        }
+        let selected = r.shrink2(vec2(2.0, 2.0));
+        painter.rect_filled(selected, tab_radius, p.primary_container);
+        painter.rect_stroke(
+            selected,
+            tab_radius,
+            egui::Stroke::new(1.0, p.primary.gamma_multiply(0.35)),
+            egui::StrokeKind::Inside,
+        );
     } else if resp.hovered() {
         painter.rect_filled(r.shrink2(vec2(2.0, 3.0)), widgets::ui_radius(8), blend(strip_color(&p), p.on_surface, 0.07));
     } else if i + 1 != app.active && i + 1 < app.tabs.len() {
         painter.vline(r.max.x + 1.0, r.y_range().shrink(10.0), egui::Stroke::new(1.0, p.outline_variant));
     }
+    let tab_fg = if active { p.on_primary_container } else { p.on_surface };
     let (icon, color) = location_icon(&app.tabs[i].loc);
-    icons::paint(painter, pos2(r.min.x + 20.0, r.center().y), icon, 17.0, color.unwrap_or(p.on_surface_variant));
+    icons::paint(
+        painter,
+        pos2(r.min.x + 20.0, r.center().y),
+        icon,
+        17.0,
+        if active { p.on_primary_container } else { color.unwrap_or(p.on_surface_variant) },
+    );
     let title = match app.tabs[i].loc.path() {
         // Folder option "Display the full path in the title bar".
         Some(path) if app.s.full_path_in_title => path.to_string_lossy().into_owned(),
@@ -132,8 +137,8 @@ fn tab_ui(app: &mut App, ui: &mut Ui, i: usize, r: Rect, hit: Rect) {
     };
     let show_close = active || resp.hovered() || r.width() > 120.0;
     let text_w = r.width() - 36.0 - if show_close { 30.0 } else { 6.0 };
-    let galley = widgets::elided(ui, &title, theme::body(12.5), p.on_surface, text_w, 1);
-    painter.galley(pos2(r.min.x + 34.0, r.center().y - galley.size().y / 2.0), galley, p.on_surface);
+    let galley = widgets::elided(ui, &title, theme::body(12.5), tab_fg, text_w, 1);
+    painter.galley(pos2(r.min.x + 34.0, r.center().y - galley.size().y / 2.0), galley, tab_fg);
     let resp = resp.on_hover_text(&title);
 
     if show_close {

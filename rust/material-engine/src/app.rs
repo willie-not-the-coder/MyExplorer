@@ -209,6 +209,8 @@ pub struct App {
     pub portable_devices: Vec<crate::model::PortableDeviceInfo>,
     last_device_refresh: Instant,
     pub pins: Vec<PathBuf>,
+    pending_pin_changes: Vec<(PathBuf, bool)>,
+    pins_loaded: bool,
     pub recent: Vec<db::RecentItem>,
     pub clip: Option<Clip>,
     pub tree: NavTree,
@@ -261,6 +263,19 @@ static NEXT_DISK_SCAN: AtomicU64 = AtomicU64::new(1);
 
 fn clipboard_sequence_matches(cached: Option<u32>, current: Option<u32>) -> bool {
     cached.is_none() || cached == current
+}
+
+fn merge_pin_changes(mut pins: Vec<PathBuf>, changes: &[(PathBuf, bool)]) -> Vec<PathBuf> {
+    for (path, pinned) in changes {
+        if *pinned {
+            if !pins.iter().any(|existing| util::paths_equal(existing, path)) {
+                pins.push(path.clone());
+            }
+        } else {
+            pins.retain(|existing| !util::paths_equal(existing, path));
+        }
+    }
+    pins
 }
 
 /// egui's logical matching normalizes Ctrl on Windows/Linux and Command on macOS.
@@ -324,6 +339,8 @@ impl App {
             portable_devices: Vec::new(),
             last_device_refresh: Instant::now(),
             pins,
+            pending_pin_changes: Vec::new(),
+            pins_loaded: false,
             recent: Vec::new(),
             clip: None,
             tree: NavTree::default(),
@@ -1265,11 +1282,17 @@ impl App {
                     }
                 }
                 AppEvent::Toast(s) => self.toast(s),
-                AppEvent::ExplorerPins(res) => self.import_explorer_pins(res),
+                AppEvent::ExplorerPins(res) => {
+                    self.import_explorer_pins(res);
+                    ctx.request_repaint();
+                }
                 AppEvent::Quick { req, entries } => crate::ui::palette::on_results(self, req, entries),
                 AppEvent::Fonts(list) => crate::ui::fonts::add_fallbacks(ctx, list),
                 AppEvent::DbStartupData { pins, recent, thumb_count, jobs } => {
-                    self.pins = pins.into_iter().map(PathBuf::from).collect();
+                    let loaded_pins = pins.into_iter().map(PathBuf::from).collect();
+                    self.pins = merge_pin_changes(loaded_pins, &self.pending_pin_changes);
+                    self.pending_pin_changes.clear();
+                    self.pins_loaded = true;
                     self.recent = recent;
                     self.thumb_count = thumb_count.max(0);
                     if self.s.copy_resume
@@ -1677,13 +1700,18 @@ impl App {
             }
             Cmd::Pin(p) => {
                 if !self.pins.iter().any(|x| util::paths_equal(x, &p)) {
-                    self.pins.push(p);
+                    self.pins.push(p.clone());
+                    self.record_pin_change(p, true);
                     self.save_pins();
                 }
             }
             Cmd::Unpin(p) => {
+                let was_pinned = self.pins.iter().any(|x| util::paths_equal(x, &p));
                 self.pins.retain(|x| !util::paths_equal(x, &p));
-                self.save_pins();
+                if was_pinned {
+                    self.record_pin_change(p, false);
+                    self.save_pins();
+                }
             }
             Cmd::SetView(mode) => {
                 self.tab_mut().mode = mode;
@@ -2033,7 +2061,8 @@ impl App {
         let mut n_folders = 0;
         for f in folders {
             if !self.pins.iter().any(|x| util::paths_equal(x, &f)) {
-                self.pins.push(f);
+                self.pins.push(f.clone());
+                self.record_pin_change(f, true);
                 n_folders += 1;
             }
         }
@@ -2067,6 +2096,20 @@ impl App {
     pub fn request_tree(&mut self, p: &Path) {
         if !self.tree.children.contains_key(p) && self.tree.requested.insert(p.to_path_buf()) {
             listing::request_tree_children(p.to_path_buf());
+        }
+    }
+
+    fn record_pin_change(&mut self, path: PathBuf, pinned: bool) {
+        if self.pins_loaded {
+            return;
+        }
+        if let Some((_, current)) = self.pending_pin_changes
+            .iter_mut()
+            .find(|(existing, _)| util::paths_equal(existing, &path))
+        {
+            *current = pinned;
+        } else {
+            self.pending_pin_changes.push((path, pinned));
         }
     }
 
@@ -2215,6 +2258,32 @@ impl App {
     /// `Response::drag_started_by` event, which may be missed when a pointer
     /// leaves an undecorated native viewport.
     pub fn advance_file_drag(&mut self, ctx: &egui::Context) {
+        let released = ctx.input(|i| i.pointer.button_released(egui::PointerButton::Primary));
+        if released {
+            let dest = self.drop_hover_target.take();
+            let candidate = self.drag_candidate.take();
+            let payload = egui::DragAndDrop::take_payload::<DragPayload>(ctx)
+                .map(|payload| payload.as_ref().clone())
+                .or_else(|| {
+                    let candidate = candidate?;
+                    let pointer = ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()));
+                    let distance = crate::platform::cursor_distance_from_client(
+                        candidate.start,
+                        ctx.pixels_per_point(),
+                    )
+                    .or_else(|| pointer.map(|pos| pos.distance(candidate.start)))
+                    .unwrap_or(0.0);
+                    (distance > 4.0).then_some(candidate.payload)
+                });
+            if let (Some(dest), Some(payload)) = (dest, payload) {
+                let modifiers = ctx.input(|i| i.modifiers);
+                let copy = crate::ui::content::should_copy_on_drop(&payload.paths, &dest, modifiers);
+                self.cmds.push(Cmd::Drop { paths: payload.paths, dest, copy });
+            }
+            self.drag_out_pending = None;
+        } else {
+            self.drop_hover_target = None;
+        }
         let Some(candidate) = self.drag_candidate.clone() else { return };
         let (egui_down, pointer, escape) = ctx.input(|i| (
             i.pointer.button_down(egui::PointerButton::Primary),
@@ -2672,5 +2741,34 @@ mod clipboard_sequence_tests {
     #[test]
     fn platforms_without_a_sequence_number_keep_the_in_process_clipboard() {
         assert!(clipboard_sequence_matches(None, None));
+    }
+}
+
+#[cfg(test)]
+mod pin_merge_tests {
+    use super::merge_pin_changes;
+    use std::path::PathBuf;
+
+    #[test]
+    fn startup_pins_preserve_imports_and_user_unpins() {
+        let changes = vec![
+            (PathBuf::from(r"C:\Imported"), true),
+            (PathBuf::from(r"C:\Removed"), false),
+        ];
+        let merged = merge_pin_changes(
+            vec![PathBuf::from(r"C:\Existing"), PathBuf::from(r"C:\Removed")],
+            &changes,
+        );
+        assert_eq!(
+            merged,
+            vec![PathBuf::from(r"C:\Existing"), PathBuf::from(r"C:\Imported")]
+        );
+    }
+
+    #[test]
+    fn pin_merge_deduplicates_paths_case_insensitively() {
+        let changes = vec![(PathBuf::from(r"c:\existing"), true)];
+        let merged = merge_pin_changes(vec![PathBuf::from(r"C:\Existing")], &changes);
+        assert_eq!(merged, vec![PathBuf::from(r"C:\Existing")]);
     }
 }

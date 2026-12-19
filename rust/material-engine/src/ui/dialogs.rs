@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 fn dialog_frame(p: &theme::Palette) -> Frame {
     Frame::new()
-        .fill(p.surface_container)
+        .fill(theme::popup_surface(p))
         .corner_radius(widgets::ui_radius(28))
         .inner_margin(Margin::same(24))
         .shadow(egui::Shadow {
@@ -1077,28 +1077,41 @@ pub fn toasts(app: &mut App, ctx: &egui::Context) {
 
 /// Ghost following the pointer while dragging items.
 pub fn drag_ghost(app: &App, ctx: &egui::Context) {
-    let payload = app.drag_out_pending.clone().or_else(|| {
-        egui::DragAndDrop::payload::<DragPayload>(ctx).map(|payload| payload.as_ref().clone())
-    });
-    let Some(payload) = payload else { return };
+    let egui_payload = app
+        .drag_out_pending
+        .is_none()
+        .then(|| egui::DragAndDrop::payload::<DragPayload>(ctx))
+        .flatten();
+    let Some(payload) = app.drag_out_pending.as_ref().or_else(|| egui_payload.as_deref()) else {
+        return;
+    };
     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     let Some(pos) = ctx.pointer_latest_pos() else { return };
     let p = app.pal;
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("drag-ghost")));
-    let copy = ctx.input(|i| i.modifiers.command);
+    let modifiers = ctx.input(|i| i.modifiers);
+    let copy = app.drop_hover_target.as_ref().map_or(modifiers.command, |dest| {
+        crate::ui::content::should_copy_on_drop(&payload.paths, dest, modifiers)
+    });
     let n = payload.paths.len();
     let label = if n == 1 {
         util::file_name_of(&payload.paths[0])
     } else {
         format!("{} {}", n, t("items"))
     };
-    let verb = if copy { t("Copy") } else { "→" };
+    let verb = if copy { t("Copy") } else { t("Move") };
     let text = format!("{verb}  {label}");
     let galley = painter.layout_no_wrap(text, theme::body(12.5), p.on_primary_container);
     let r = Rect::from_min_size(pos + vec2(14.0, 14.0), galley.size() + vec2(58.0, 16.0));
     painter.rect_filled(r.translate(vec2(0.0, 3.0)), widgets::ui_radius(12), p.shadow);
     painter.rect_filled(r, widgets::ui_radius(12), p.primary_container);
-    icons::paint(&painter, pos2(r.min.x + 16.0, r.center().y), icons::filled(if n > 1 { icons::ICON_FILE_COPY } else { icons::ICON_DRAFT }), 16.0, p.on_primary_container);
+    icons::paint(
+        &painter,
+        pos2(r.min.x + 16.0, r.center().y),
+        icons::filled(if copy { icons::ICON_FILE_COPY } else { icons::ICON_DRIVE_FILE_MOVE }),
+        16.0,
+        p.on_primary_container,
+    );
     icons::paint(&painter, pos2(r.min.x + 35.0, r.center().y), icons::filled(icons::ICON_BACK_HAND), 16.0, p.on_primary_container);
     painter.galley(pos2(r.min.x + 48.0, r.center().y - galley.size().y / 2.0), galley, p.on_primary_container);
     if n > 1 {

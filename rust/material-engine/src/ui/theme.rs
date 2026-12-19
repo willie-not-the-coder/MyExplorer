@@ -69,6 +69,10 @@ pub fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), a.a())
 }
 
+pub fn popup_surface(p: &Palette) -> Color32 {
+    blend(p.surface_container, Color32::BLACK, 0.10)
+}
+
 // ---------------------------------------------------------------------------
 // CIELAB helpers (tone = L*, like Material's HCT tone)
 
@@ -348,15 +352,11 @@ pub fn apply(
     // Menus and popups sit above the native glass/acrylic surface. Keep them
     // almost opaque and slightly darker than the regular palette so item text
     // stays legible without changing the transparent root client area.
+    let popup_tone = popup_surface(p);
     let popup_fill = if window_effect_active {
-        let tone = if p.dark {
-            blend(p.surface_container, Color32::BLACK, 0.12)
-        } else {
-            blend(p.surface_container, Color32::BLACK, 0.055)
-        };
-        Color32::from_rgba_unmultiplied(tone.r(), tone.g(), tone.b(), 250)
+        Color32::from_rgba_unmultiplied(popup_tone.r(), popup_tone.g(), popup_tone.b(), 250)
     } else {
-        p.surface_container
+        popup_tone
     };
     v.window_fill = popup_fill;
     v.window_stroke = Stroke::new(1.0, p.outline_variant.gamma_multiply(0.6));

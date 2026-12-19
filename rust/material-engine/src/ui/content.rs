@@ -450,6 +450,18 @@ fn handle_item(app: &mut App, ui: &Ui, resp: &Response, idx: u32, o: &Opts) {
         let e = &app.tabs[ti].entries[idx as usize];
         (e.is_dir, e.path.clone())
     };
+    if (egui::DragAndDrop::has_payload_of_type::<DragPayload>(ui.ctx()) || app.drag_candidate.is_some())
+        && resp.contains_pointer()
+    {
+        let dest = if is_dir {
+            Some(path.clone())
+        } else {
+            app.tabs[ti].loc.target_dir().map(Path::to_path_buf)
+        };
+        if let Some(dest) = dest {
+            app.drop_hover_target = Some(dest);
+        }
+    }
     let can_rename = !matches!(app.tabs[ti].loc, Location::RecycleBin | Location::Archive { .. })
         && !app.tabs[ti].entries[idx as usize].is_virtual();
     let (primary_pressed, primary_down, pointer_pos) = ui.input(|i| {
@@ -772,6 +784,12 @@ fn background(app: &mut App, ui: &Ui, bg: &Response, geo: &Geo, n: usize) {
         app.update_preview();
     }
     if !rename_active {
+        if app.drop_hover_target.is_none()
+            && (egui::DragAndDrop::has_payload_of_type::<DragPayload>(ui.ctx()) || app.drag_candidate.is_some())
+            && bg.contains_pointer()
+        {
+            app.drop_hover_target = app.tabs[ti].loc.target_dir().map(Path::to_path_buf);
+        }
         if let Some(payload) = bg.dnd_release_payload::<DragPayload>() {
             app.drag_candidate = None;
             app.drag_out_pending = None;

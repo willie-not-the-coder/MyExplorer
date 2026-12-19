@@ -33,8 +33,11 @@ fn folder_card(app: &mut App, ui: &mut Ui, rect: Rect, path: &PathBuf, subtitle:
     let p = app.pal;
     let id = Id::new(("card", path));
     let resp = ui.interact(rect, id, Sense::click());
-    let drag = egui::DragAndDrop::has_payload_of_type::<DragPayload>(ui.ctx());
+    let drag = egui::DragAndDrop::has_payload_of_type::<DragPayload>(ui.ctx()) || app.drag_candidate.is_some();
     let drop = drag && resp.contains_pointer();
+    if drop {
+        app.drop_hover_target = Some(path.clone());
+    }
     let painter = ui.painter();
     painter.rect_filled(rect, widgets::ui_radius(14), if drop { p.primary_container } else { p.surface_low });
     if resp.hovered() && !drop {
@@ -320,6 +323,11 @@ pub fn this_pc(app: &mut App, ui: &mut Ui) {
             card_grid(ui, drives.len(), 300.0, 78.0, |ui, i, rect| {
                 let d = &drives[i];
                 let resp = ui.interact(rect, Id::new(("drive", &d.path)), Sense::click());
+                if resp.contains_pointer()
+                    && (egui::DragAndDrop::has_payload_of_type::<DragPayload>(ui.ctx()) || app.drag_candidate.is_some())
+                {
+                    app.drop_hover_target = Some(d.path.clone());
+                }
                 let painter = ui.painter();
                 painter.rect_filled(rect, widgets::ui_radius(14), p.surface_low);
                 if resp.hovered() {

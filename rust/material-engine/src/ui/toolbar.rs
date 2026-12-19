@@ -227,7 +227,8 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
         });
         x += 30.0;
     }
-    let drag_active = egui::DragAndDrop::has_payload_of_type::<DragPayload>(ui.ctx());
+    let drag_active = egui::DragAndDrop::has_payload_of_type::<DragPayload>(ui.ctx())
+        || app.drag_candidate.is_some();
     for (i, s) in segs.iter().enumerate().skip(start) {
         if i > start || start > 0 {
             // Chevron: dropdown with sub-folders of the previous segment.
@@ -248,6 +249,9 @@ fn breadcrumb_bar(app: &mut App, ui: &mut Ui, bar: Rect) {
         let last = i + 1 == segs.len();
         let is_drop = drag_active && resp.contains_pointer() && matches!(s.loc, Location::Folder(_)) && !last;
         if is_drop {
+            if let Location::Folder(dest) = &s.loc {
+                app.drop_hover_target = Some(dest.clone());
+            }
             painter.rect_filled(r, widgets::ui_radius(12), p.primary_container);
         } else if resp.hovered() {
             painter.rect_filled(r, widgets::ui_radius(12), p.hover());
