@@ -601,24 +601,6 @@ fn handle_item(app: &mut App, ui: &Ui, resp: &Response, idx: u32, o: &Opts) {
             egui::DragAndDrop::set_payload(ui.ctx(), payload);
         }
     }
-    // Drop target: folders receive into themselves, files into the current folder.
-    if let Some(payload) = resp.dnd_release_payload::<DragPayload>() {
-        app.drag_candidate = None;
-        app.drag_out_pending = None;
-        let dest = if is_dir {
-            Some(path.clone())
-        } else {
-            app.tabs[ti].loc.target_dir().map(Path::to_path_buf)
-        };
-        if let Some(dest) = dest {
-            let copy = should_copy_on_drop(&payload.paths, &dest, mods);
-            app.cmds.push(Cmd::Drop {
-                paths: payload.paths.clone(),
-                dest,
-                copy,
-            });
-        }
-    }
     resp.context_menu(|ui| menus::item_menu(app, ui));
 }
 
@@ -789,18 +771,6 @@ fn background(app: &mut App, ui: &Ui, bg: &Response, geo: &Geo, n: usize) {
             && bg.contains_pointer()
         {
             app.drop_hover_target = app.tabs[ti].loc.target_dir().map(Path::to_path_buf);
-        }
-        if let Some(payload) = bg.dnd_release_payload::<DragPayload>() {
-            app.drag_candidate = None;
-            app.drag_out_pending = None;
-            if let Some(dest) = app.tabs[ti].loc.target_dir().map(Path::to_path_buf) {
-                let copy = should_copy_on_drop(&payload.paths, &dest, mods);
-                app.cmds.push(Cmd::Drop {
-                    paths: payload.paths.clone(),
-                    dest,
-                    copy,
-                });
-            }
         }
         bg.context_menu(|ui| menus::background_menu(app, ui));
     }

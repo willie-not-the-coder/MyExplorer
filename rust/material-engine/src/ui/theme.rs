@@ -70,7 +70,7 @@ pub fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 pub fn popup_surface(p: &Palette) -> Color32 {
-    blend(p.surface_container, Color32::BLACK, 0.10)
+    blend(p.surface_container, Color32::BLACK, 0.05)
 }
 
 // ---------------------------------------------------------------------------
@@ -182,8 +182,17 @@ fn to_c32(c: [f32; 3]) -> Color32 {
 }
 
 pub fn palette(seed: [u8; 3], dark: bool) -> Palette {
+    palette_with_chroma(seed, dark, false)
+}
+
+pub fn automatic_palette(dark: bool) -> Palette {
+    let seed = seed_color(crate::settings::Accent::Automatic, dark);
+    palette_with_chroma(seed, dark, true)
+}
+
+fn palette_with_chroma(seed: [u8; 3], dark: bool, neutral_accent: bool) -> Palette {
     let (_, sc, h) = rgb_to_lch(seed);
-    let pc = sc.max(48.0);
+    let pc = if neutral_accent { sc.min(2.0) } else { sc.max(48.0) };
     let p = |t: f32| tone(h, pc, t);
     let s = |t: f32| tone(h, 16.0, t);
     let tt = |t: f32| tone(h + 1.0, 28.0, t);
@@ -199,12 +208,12 @@ pub fn palette(seed: [u8; 3], dark: bool) -> Palette {
             secondary_container: s(88.0),
             on_secondary_container: s(10.0),
             tertiary: tt(40.0),
-            surface: n(98.0),
+            surface: n(99.0),
             surface_lowest: n(100.0),
-            surface_low: n(96.0),
-            surface_container: n(94.0),
-            surface_high: n(92.0),
-            surface_highest: n(90.0),
+            surface_low: n(98.0),
+            surface_container: n(97.0),
+            surface_high: n(96.0),
+            surface_highest: n(95.0),
             on_surface: n(10.0),
             on_surface_variant: nv(30.0),
             outline: nv(50.0),
@@ -216,13 +225,13 @@ pub fn palette(seed: [u8; 3], dark: bool) -> Palette {
             warning: Color32::from_rgb(0xC2, 0x6B, 0x00),
             scrim: Color32::from_black_alpha(90),
             shadow: Color32::from_black_alpha(40),
-            bg: n(94.0),
-            window_surface: n(94.0),
-            ribbon_surface: n(90.0),
-            address_surface: n(94.0),
-            command_surface: n(94.0),
-            sidebar_surface: n(94.0),
-            card: n(99.0),
+            bg: n(99.0),
+            window_surface: n(99.0),
+            ribbon_surface: n(97.0),
+            address_surface: n(99.0),
+            command_surface: n(99.0),
+            sidebar_surface: n(99.0),
+            card: n(100.0),
             folder: Color32::from_rgb(0xF2, 0xB7, 0x05),
             folder_dark: Color32::from_rgb(0xD9, 0x9A, 0x00),
         }
@@ -313,6 +322,32 @@ mod corner_radius_tests {
     fn square_mode_is_truly_square_on_every_version() {
         assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Square, 20, false), 0);
         assert_eq!(super::corner_radius_for_windows(crate::settings::CornerStyle::Square, 20, true), 0);
+    }
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::{automatic_palette, popup_surface};
+
+    #[test]
+    fn automatic_accent_is_muted_and_tracks_theme_brightness() {
+        let light = automatic_palette(false);
+        let dark = automatic_palette(true);
+        assert!(light.primary.r() <= 110);
+        assert!(dark.primary.r() >= 200);
+        assert_eq!(light.primary.r(), light.primary.g());
+        assert_eq!(light.primary.g(), light.primary.b());
+        assert_eq!(dark.primary.r(), dark.primary.g());
+        assert_eq!(dark.primary.g(), dark.primary.b());
+    }
+
+    #[test]
+    fn popup_surface_is_darker_than_its_theme_surface() {
+        let palette = automatic_palette(false);
+        let popup = popup_surface(&palette);
+        assert!(popup.r() < palette.surface_container.r());
+        assert!(popup.g() < palette.surface_container.g());
+        assert!(popup.b() < palette.surface_container.b());
     }
 }
 
@@ -460,8 +495,11 @@ pub fn apply(
 }
 
 /// Seed color from settings (or the Windows accent color).
-pub fn seed_color(accent: crate::settings::Accent) -> [u8; 3] {
+pub fn seed_color(accent: crate::settings::Accent, dark: bool) -> [u8; 3] {
     match accent {
+        crate::settings::Accent::Automatic => {
+            if dark { [224, 224, 224] } else { [64, 64, 64] }
+        }
         crate::settings::Accent::Rgb(r, g, b) => [r, g, b],
         crate::settings::Accent::System => crate::platform::accent_color().unwrap_or([0x0B, 0x57, 0xD0]),
     }

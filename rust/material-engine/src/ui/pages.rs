@@ -66,19 +66,6 @@ fn folder_card(app: &mut App, ui: &mut Ui, rect: Rect, path: &PathBuf, subtitle:
     if resp.middle_clicked() {
         app.cmds.push(Cmd::OpenInNewTab(path.clone()));
     }
-    if let Some(payload) = resp.dnd_release_payload::<DragPayload>() {
-        app.drag_out_pending = None;
-        let copy = crate::ui::content::should_copy_on_drop(
-            &payload.paths,
-            path,
-            ui.input(|i| i.modifiers),
-        );
-        app.cmds.push(Cmd::Drop {
-            paths: payload.paths.clone(),
-            dest: path.clone(),
-            copy,
-        });
-    }
     let path = path.clone();
     resp.context_menu(|ui| {
         widgets::menu_frame(ui, 240.0);
@@ -353,19 +340,6 @@ pub fn this_pc(app: &mut App, ui: &mut Ui) {
                 }
                 if resp.clicked() || resp.double_clicked() {
                     app.cmds.push(Cmd::Navigate(Location::Folder(d.path.clone())));
-                }
-                if let Some(payload) = resp.dnd_release_payload::<DragPayload>() {
-                    app.drag_out_pending = None;
-                    let copy = crate::ui::content::should_copy_on_drop(
-                        &payload.paths,
-                        &d.path,
-                        ui.input(|i| i.modifiers),
-                    );
-                    app.cmds.push(Cmd::Drop {
-                        paths: payload.paths.clone(),
-                        dest: d.path.clone(),
-                        copy,
-                    });
                 }
                 let path = d.path.clone();
                 resp.context_menu(|ui| {

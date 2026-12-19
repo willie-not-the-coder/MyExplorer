@@ -717,6 +717,21 @@ fn appearance(app: &mut App, ui: &mut Ui) {
                     }
                 });
             });
+            ui.horizontal(|ui| {
+                let selected = app.s.accent == Accent::Automatic;
+                let variant = if selected { widgets::Variant::Tonal } else { widgets::Variant::Outlined };
+                if widgets::pill_button(ui, None, t("Automatic"), false, true, variant).clicked() {
+                    app.s.accent = Accent::Automatic;
+                }
+                ui.add_space(8.0);
+                let seed = theme::seed_color(app.s.accent, p.dark);
+                let mut custom = Color32::from_rgb(seed[0], seed[1], seed[2]);
+                ui.label(t("Custom"));
+                if ui.color_edit_button_srgba(&mut custom).changed() {
+                    app.s.accent = Accent::Rgb(custom.r(), custom.g(), custom.b());
+                }
+            });
+            note(ui, t("Windows matches the Windows accent; Automatic uses a muted black or white accent based on the active theme."));
             segmented(
                 ui,
                 t("Language"),

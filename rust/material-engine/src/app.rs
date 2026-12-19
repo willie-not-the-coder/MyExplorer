@@ -9,7 +9,7 @@ use crate::model::{
     DriveInfo, EntryExtra, FileEntry, Location, SortColumn, SortSpec, ViewMode,
 };
 use crate::search::{self, Matcher};
-use crate::settings::{Settings, ThemePref, WindowEffectSettings};
+use crate::settings::{Accent, Settings, ThemePref, WindowEffectSettings};
 use crate::tab::{Rename, Tab};
 use crate::ui::theme::{self, Palette};
 use crate::util;
@@ -229,7 +229,7 @@ pub struct App {
     pub focus_search: bool,
     pub clipboard_has_files: bool,
     last_clip_poll: Instant,
-    theme_key: Option<(bool, [u8; 3], WindowEffectSettings, crate::settings::CornerStyle)>,
+    theme_key: Option<(bool, [u8; 3], Accent, WindowEffectSettings, crate::settings::CornerStyle)>,
     pub thumb_count: i64,
     pub started: Instant,
     pub first_frame_done: bool,
@@ -577,14 +577,18 @@ impl App {
             crate::ui::fonts::reinstall(ctx, self.s.font_family);
         }
         let dark = self.is_dark(ctx);
-        let seed = theme::seed_color(self.s.accent);
+        let seed = theme::seed_color(self.s.accent, dark);
         let effect = self.s.window_effect(dark);
-        let key = (dark, seed, effect, self.s.corner_style);
+        let key = (dark, seed, self.s.accent, effect, self.s.corner_style);
         if self.theme_key == Some(key) {
             return;
         }
         self.theme_key = Some(key);
-        self.pal = theme::palette(seed, dark);
+        self.pal = if self.s.accent == Accent::Automatic {
+            theme::automatic_palette(dark)
+        } else {
+            theme::palette(seed, dark)
+        };
         let window_effect_active = cfg!(windows)
             && effect.mode != crate::settings::WindowEffectMode::Disabled;
         theme::apply_window_effect_surfaces(&mut self.pal, window_effect_active);
@@ -2281,10 +2285,8 @@ impl App {
                 self.cmds.push(Cmd::Drop { paths: payload.paths, dest, copy });
             }
             self.drag_out_pending = None;
-        } else {
-            self.drop_hover_target = None;
         }
-        let Some(candidate) = self.drag_candidate.clone() else { return };
+        let Some(candidate) = self.drag_candidate.as_ref() else { return };
         let (egui_down, pointer, escape) = ctx.input(|i| (
             i.pointer.button_down(egui::PointerButton::Primary),
             i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
@@ -2305,6 +2307,7 @@ impl App {
         if distance <= 4.0 {
             return;
         }
+        let candidate = self.drag_candidate.take().expect("drag candidate was just checked");
         if candidate.select_source_on_start {
             if let Some(ti) = self.tabs.iter().position(|tab| tab.id == candidate.tab_id) {
                 self.tabs[ti].select_only(candidate.source_index);
@@ -2314,7 +2317,6 @@ impl App {
         }
         self.drag_out_pending = Some(candidate.payload.clone());
         egui::DragAndDrop::set_payload(ctx, candidate.payload);
-        self.drag_candidate = None;
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
         ctx.request_repaint();
     }

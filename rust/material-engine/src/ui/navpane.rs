@@ -324,19 +324,6 @@ fn row(app: &mut App, ui: &mut Ui, r: Row) -> bool {
             app.drop_hover_target = Some(dest.clone());
         }
     }
-    if let (Some(payload), Location::Folder(dest), None) = (resp.dnd_release_payload::<DragPayload>(), &r.loc, &r.file) {
-        app.drag_out_pending = None;
-        let copy = crate::ui::content::should_copy_on_drop(
-            &payload.paths,
-            dest,
-            ui.input(|i| i.modifiers),
-        );
-        app.cmds.push(Cmd::Drop {
-            paths: payload.paths.clone(),
-            dest: dest.clone(),
-            copy,
-        });
-    }
     if let Some(i) = r.fav {
         favorite_menu(app, &resp, i, r.file.clone(), r.loc.clone());
         return toggled;

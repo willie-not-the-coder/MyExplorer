@@ -249,6 +249,8 @@ const FR: &[(&str, &str)] = &[
     ("Light", "Clair"),
     ("Dark", "Sombre"),
     ("Accent color", "Couleur d'accentuation"),
+    ("Custom", "Personnalisé"),
+    ("Windows matches the Windows accent; Automatic uses a muted black or white accent based on the active theme.", "Windows utilise la couleur d'accentuation Windows ; Automatique utilise une couleur noire ou blanche atténuée selon le thème actif."),
     ("Language", "Langue"),
     ("Automatic", "Automatique"),
     ("Behavior", "Comportement"),

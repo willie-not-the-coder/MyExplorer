@@ -8,7 +8,7 @@ use crate::ui::icons;
 use crate::ui::theme;
 use crate::ui::widgets;
 use crate::util;
-use egui::{pos2, vec2, Align2, Color32, Frame, Id, Margin, Modal, Rect, Sense, Stroke, StrokeKind, Ui};
+use egui::{pos2, vec2, Align2, Color32, Frame, Id, Margin, Modal, Rect, Sense, Stroke, Ui};
 use std::path::PathBuf;
 
 fn dialog_frame(p: &theme::Palette) -> Frame {
@@ -1093,31 +1093,19 @@ pub fn drag_ghost(app: &App, ctx: &egui::Context) {
     let copy = app.drop_hover_target.as_ref().map_or(modifiers.command, |dest| {
         crate::ui::content::should_copy_on_drop(&payload.paths, dest, modifiers)
     });
-    let n = payload.paths.len();
-    let label = if n == 1 {
-        util::file_name_of(&payload.paths[0])
-    } else {
-        format!("{} {}", n, t("items"))
-    };
-    let verb = if copy { t("Copy") } else { t("Move") };
-    let text = format!("{verb}  {label}");
-    let galley = painter.layout_no_wrap(text, theme::body(12.5), p.on_primary_container);
-    let r = Rect::from_min_size(pos + vec2(14.0, 14.0), galley.size() + vec2(58.0, 16.0));
-    painter.rect_filled(r.translate(vec2(0.0, 3.0)), widgets::ui_radius(12), p.shadow);
+    let r = Rect::from_center_size(pos + vec2(18.0, 18.0), vec2(40.0, 40.0));
+    painter.rect_filled(r.translate(vec2(0.0, 3.0)), widgets::ui_radius(14), p.shadow);
     painter.rect_filled(r, widgets::ui_radius(12), p.primary_container);
     icons::paint(
         &painter,
-        pos2(r.min.x + 16.0, r.center().y),
-        icons::filled(if copy { icons::ICON_FILE_COPY } else { icons::ICON_DRIVE_FILE_MOVE }),
-        16.0,
+        r.center(),
+        icons::filled(icons::ICON_BACK_HAND),
+        27.0,
         p.on_primary_container,
     );
-    icons::paint(&painter, pos2(r.min.x + 35.0, r.center().y), icons::filled(icons::ICON_BACK_HAND), 16.0, p.on_primary_container);
-    painter.galley(pos2(r.min.x + 48.0, r.center().y - galley.size().y / 2.0), galley, p.on_primary_container);
-    if n > 1 {
-        let b = pos2(r.max.x - 2.0, r.min.y + 2.0);
-        painter.circle_filled(b, 10.0, p.primary);
-        painter.text(b, Align2::CENTER_CENTER, n.to_string(), theme::semibold(11.0), p.on_primary);
+    if copy {
+        let badge = pos2(r.max.x - 2.0, r.max.y - 2.0);
+        painter.circle_filled(badge, 8.0, p.primary);
+        icons::paint(&painter, badge, icons::filled(icons::ICON_ADD), 12.0, p.on_primary);
     }
-    let _ = StrokeKind::Inside;
 }
