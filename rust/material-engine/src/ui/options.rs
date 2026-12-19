@@ -6,7 +6,7 @@
 use crate::app::{App, Cmd};
 use crate::i18n::{t, Lang};
 use crate::model::ViewMode;
-use crate::settings::{Accent, CornerStyle, MaterialMode, CopyEngine, OptCat, StartPage, ThemePref, ACCENTS};
+use crate::settings::{Accent, CornerStyle, CopyEngine, OptCat, StartPage, ThemePref, WindowEffectMode, WindowEffectSettings, ACCENTS};
 use crate::ui::icons::{self, Icon};
 use crate::ui::{theme, widgets};
 use crate::util;
@@ -102,7 +102,6 @@ fn segmented<T: PartialEq + Copy>(ui: &mut Ui, label: &str, value: &mut T, choic
 pub fn show(app: &mut App, ui: &mut Ui) -> bool {
     let p = app.pal;
     let mut close = false;
-    ui.set_width(780.0);
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(icons::ICON_TUNE.codepoint).font(icons::font(icons::ICON_TUNE, 24.0)).color(p.primary));
         ui.label(egui::RichText::new(t("Options")).font(theme::semibold(20.0)).color(p.on_surface));
@@ -137,10 +136,11 @@ pub fn show(app: &mut App, ui: &mut Ui) -> bool {
     ui.add_space(6.0);
 
     let before = app.s.clone();
-    const BODY_H: f32 = 470.0;
-    // Same height for every tab, so the dialog doesn't jump when switching.
-    ui.allocate_ui(vec2(ui.available_width(), BODY_H), |ui| {
-        ui.set_min_height(BODY_H);
+    let body_h = (ui.available_height() - 64.0).clamp(180.0, 700.0);
+    // Size from the current parent window; the ScrollArea reflows whenever
+    // the main window is resized while Settings remains open.
+    ui.allocate_ui(vec2(ui.available_width(), body_h), |ui| {
+        ui.set_min_height(body_h);
         // Use a solid, allocated scrollbar lane. The default egui scrollbar is
         // floating with zero allocated width, which made the narrow thumb
         // difficult to hit in this fixed-height Settings dialog.
@@ -155,8 +155,8 @@ pub fn show(app: &mut App, ui: &mut Ui) -> bool {
         }
         egui::ScrollArea::vertical()
             .id_salt(("options-scroll", app.options_tab as u8))
-            .min_scrolled_height(BODY_H)
-            .max_height(BODY_H)
+            .min_scrolled_height(body_h)
+            .max_height(body_h)
             .auto_shrink([false, false])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .scroll_source(egui::scroll_area::ScrollSource {
@@ -283,7 +283,7 @@ fn default_file_manager(app: &mut App, ui: &mut Ui) {
     };
     let is_default = scope.is_some();
     let mut enabled = is_default;
-    if widgets::switch_row(ui, t("Use MyExplorer as the default for folders and drives"), &mut enabled) && can {
+    if widgets::switch_row(ui, t("Use MyExplorer as the default for folders, drives and This PC"), &mut enabled) && can {
         app.cmds.push(Cmd::DefaultFileManager { set: enabled, machine: false });
         ui.ctx().data_mut(|d| d.remove::<(f64, Option<bool>)>(id));
     }
@@ -352,6 +352,12 @@ fn view(app: &mut App, ui: &mut Ui) {
     switch(ui, t("Show previews of pictures in folder icons"), &mut s.folder_previews, false);
     if cfg!(windows) {
         switch(ui, t("Use system file icons"), &mut s.system_icons, false);
+        if s.system_icons {
+            ui.indent("system-icons-winrar-option", |ui| {
+                switch(ui, t("Open archive files with WinRAR"), &mut s.open_archives_with_winrar, false);
+                note(ui, t("Supported archive files open in WinRAR instead of the built-in archive browser. WinRAR must be installed."));
+            });
+        }
     }
     switch(ui, t("Display the full path in the title bar"), &mut s.full_path_in_title, false);
     switch(ui, t("Show drive letters"), &mut s.show_drive_letters, false);
@@ -605,6 +611,39 @@ fn copy(app: &mut App, ui: &mut Ui) {
     note(ui, t("During a transfer: pause / resume, skip the current file, cancel, and see the list of files. Failed files can be retried at the end."));
 }
 
+fn window_effect_profile(
+    ui: &mut Ui,
+    label: &str,
+    id: &'static str,
+    profile: &mut WindowEffectSettings,
+) {
+    group(ui, label);
+    ui.horizontal(|ui| {
+        ui.label(t("Effect"));
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(t(profile.mode.label()))
+            .width(ui.available_width() - 4.0)
+            .show_ui(ui, |ui| {
+                for mode in WindowEffectMode::ALL {
+                    ui.selectable_value(&mut profile.mode, mode, t(mode.label()));
+                }
+            });
+    });
+    if profile.mode == WindowEffectMode::Colors {
+        ui.horizontal(|ui| {
+            ui.label(t("Colors"));
+            let [r, g, b, a] = profile.solid_color;
+            let mut color = Color32::from_rgba_unmultiplied(r, g, b, a);
+            if ui.color_edit_button_srgba(&mut color).changed() {
+                profile.solid_color = crate::settings::unpremultiply_rgba([
+                    color.r(), color.g(), color.b(), color.a(),
+                ]);
+            }
+            ui.label(format!("#{:02X}{:02X}{:02X}{:02X}", color.r(), color.g(), color.b(), color.a()));
+        });
+    }
+}
+
 fn appearance(app: &mut App, ui: &mut Ui) {
     // Split Appearance into explicit sub-pages so themes, accent/surfaces, and
     // fonts are discoverable and do not become one long, mixed settings list.
@@ -691,11 +730,10 @@ fn appearance(app: &mut App, ui: &mut Ui) {
                 &[(CornerStyle::Default, t("Default")), (CornerStyle::Rounded, t("Rounded")), (CornerStyle::Square, t("Square"))],
             );
             note(ui, t("Default follows the installed Windows version: rounded corners on Windows 11 and square corners on Windows 10."));
-            segmented(
-                ui, t("Transparency"), &mut app.s.material,
-                &[(MaterialMode::Solid, t("Solid")), (MaterialMode::Glass, t("Glass")), (MaterialMode::Acrylic, t("Acrylic"))],
-            );
-            note(ui, t("Glass and Acrylic apply to the MyExplorer window only. Windows version and compositor support affect the final appearance."));
+            group(ui, t("Window effects"));
+            window_effect_profile(ui, t("Dark mode"), "myexplorer-dark-window-effect", &mut app.s.dark_window_effect);
+            window_effect_profile(ui, t("Light mode"), "myexplorer-light-window-effect", &mut app.s.light_window_effect);
+            note(ui, t("Window effects are based on Flutter Acrylic: Disabled, Solid, Colors, Transparent, Aero and Acrylic. Solid restores the plugin's native gradient effect with the original Dark/Light tint; Colors keeps MyExplorer's custom color picker. Acrylic uses the native Windows acrylic effect where supported (Windows 10 version 1803 or later); older systems fall back to Aero. Effects apply only to the MyExplorer window. Mica and Tabbed are not included."));
         }
         _ => {
             use crate::settings::FontFamilyChoice;

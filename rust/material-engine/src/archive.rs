@@ -46,6 +46,38 @@ pub fn is_archive(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Common archive formats that can be handed off to WinRAR. This is separate
+/// from `is_archive`: MyExplorer's built-in browser intentionally supports a
+/// smaller set and must not start treating RAR/ISO/CAB files as native folders.
+pub fn is_winrar_supported_archive(path: &Path) -> bool {
+    let Some(extension) = path.extension().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "rar" | "zip" | "7z" | "tar" | "gz" | "tgz" | "bz2" | "tbz" | "tbz2"
+            | "xz" | "txz" | "z" | "taz" | "lzh" | "lha" | "cab" | "iso"
+            | "arj" | "ace" | "uue" | "uu" | "jar" | "war" | "ear" | "apk"
+            | "ipa" | "deb" | "rpm" | "cpio" | "wim" | "chm" | "xar"
+    )
+}
+
+#[cfg(test)]
+mod winrar_archive_tests {
+    use super::{is_archive, is_winrar_supported_archive};
+    use std::path::Path;
+
+    #[test]
+    fn winrar_extension_support_is_separate_from_internal_archive_browsing() {
+        assert!(is_winrar_supported_archive(Path::new("backup.RAR")));
+        assert!(is_winrar_supported_archive(Path::new("backup.tar.gz")));
+        assert!(is_winrar_supported_archive(Path::new("disk.iso")));
+        assert!(!is_winrar_supported_archive(Path::new("notes.txt")));
+        assert!(is_archive(Path::new("backup.zip")));
+        assert!(!is_archive(Path::new("backup.rar")));
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Member {
     /// Normalized path inside the archive ("a/b/c.txt", no leading/trailing '/').

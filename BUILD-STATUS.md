@@ -1,5 +1,5 @@
-# Build status
+# Build status — Patch25
 
-The GNU Windows build now links the generated resource object directly into the portable executable. GitHub Actions verifies that the final PE contains both RT_GROUP_ICON (14) and RT_ICON (3); this must be confirmed by the next Windows runner build.
+Patch25 is the current source update, based on the user-confirmed, successfully compiled Patch24 baseline. It retains the existing taskbar-safe maximize implementation and established UI/window effects. It strengthens rename-editor context-menu selection persistence and adds an opt-in WinRAR archive-opening setting under Options > View when system file icons are enabled.
 
-The reported portable-executable failure with Windows exception 0xC0000409 at offset 0x00000000006C8195 is not attributable to a specific source function from the event text alone. Runtime diagnosis remains open pending %LOCALAPPDATA%\MyExplorer\logs\startup.log and, if necessary, a Windows Error Reporting LocalDumps dump.
+Static verification passes (260 integrity checks), the verification script passes Python bytecode compilation, and the Cargo manifest parses as TOML. A Windows Rust build and `cargo test` were not run in this preparation environment because `cargo`, `rustc`, and `rustfmt` are unavailable. See `PATCH25-BUILD-STATUS.md` and `PATCH25-VERIFICATION.md` for test details.

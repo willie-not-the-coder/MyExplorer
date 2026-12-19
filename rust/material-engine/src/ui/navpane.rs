@@ -29,7 +29,7 @@ struct Row<'a> {
 pub fn show(app: &mut App, ui: &mut Ui) {
     let p = app.pal;
     let rect = ui.max_rect();
-    ui.painter().rect_filled(rect, 0, p.bg);
+    ui.painter().rect_filled(rect, 0, p.sidebar_surface);
     egui::ScrollArea::vertical()
         .id_salt("navpane")
         .auto_shrink(false)
@@ -317,6 +317,7 @@ fn row(app: &mut App, ui: &mut Ui, r: Row) -> bool {
         app.cmds.push(Cmd::NewTab(Some(r.loc.clone())));
     }
     if let (Some(payload), Location::Folder(dest), None) = (resp.dnd_release_payload::<DragPayload>(), &r.loc, &r.file) {
+        app.drag_out_pending = None;
         let copy = crate::ui::content::should_copy_on_drop(
             &payload.paths,
             dest,

@@ -1182,10 +1182,13 @@ bool is_valid_drop_destination(const std::vector<std::wstring>& sources, const s
             _wcsnicmp(dst_slash.c_str(), src_slash.c_str(), src_slash.size()) == 0) {
             return false;
         }
-        // Reject no-op move into the exact same parent directory (Copy is allowed -> creates "- Copy").
+        // Allow same-folder moves (dragging within same directory).  Reject only when the
+        // source and destination are truly identical paths (genuine no-op), which is already
+        // caught by the earlier checks above (lines 1178, 1182-1184).
         if (is_move) {
-            std::wstring p = parent_dir_path(src);
-            if (!p.empty() && _wcsicmp(p.c_str(), dst.c_str()) == 0) return false;
+            // Only reject if src and dst are the exact same normalized path — a genuine
+            // no-op that the earlier checks should already have caught.
+            if (_wcsicmp(src.c_str(), dst.c_str()) == 0) return false;
         }
     }
     return true;

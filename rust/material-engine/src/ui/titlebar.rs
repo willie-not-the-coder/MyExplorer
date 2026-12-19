@@ -8,7 +8,7 @@ use crate::ui::theme::{self, blend};
 use crate::ui::widgets;
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Rect, ResizeDirection, Sense, Ui, ViewportCommand};
 
-pub const HEIGHT: f32 = 42.0;
+pub const HEIGHT: f32 = 37.8;
 
 pub fn location_icon(loc: &Location) -> (Icon, Option<Color32>) {
     let p = widgets::pal();
@@ -32,11 +32,9 @@ pub fn location_icon(loc: &Location) -> (Icon, Option<Color32>) {
 }
 
 pub fn strip_color(p: &theme::Palette) -> Color32 {
-    if p.dark {
-        p.surface_lowest
-    } else {
-        p.surface_highest
-    }
+    // The inactive ribbon strip is translucent, while tab_ui keeps the active
+    // tab on the original opaque p.bg surface exactly as Patch10 did.
+    p.ribbon_surface
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -48,14 +46,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     // Background: drag to move, double click to maximize.
     let bg = ui.interact(rect, ui.id().with("title-drag"), Sense::click_and_drag());
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-    if bg.drag_started() {
+    let expanded = maximized;
+    if bg.drag_started() && !maximized {
         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
     }
     if bg.double_clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
     }
 
-    // Window controls (right).
+    // Window controls (right) are always MyExplorer-painted, including
+    // maximized/work-area-fullscreen states; native DWM caption buttons are not used.
     let ctrl_w = 46.0;
     let controls = Rect::from_min_max(pos2(rect.max.x - ctrl_w * 3.0, rect.min.y), rect.max);
     window_controls(ui, controls, maximized);
@@ -70,9 +70,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         // Clickable up to the top edge of the window (Fitts's law: with the
         // window maximized, throwing the mouse to the top of the screen lands
         // on the tab). A thin strip stays for resizing when not maximized.
-        let mut hit = r.with_min_y(rect.min.y + if maximized { 0.0 } else { 5.0 });
+        let mut hit = r.with_min_y(rect.min.y + if expanded { 0.0 } else { 5.0 });
         hit.max.x += 2.0; // no dead gap between tabs
-        if i == 0 && maximized {
+        if i == 0 && expanded {
             hit.min.x = rect.min.x; // and the screen's top-left corner
         }
         tab_ui(app, ui, i, r, hit);
@@ -178,7 +178,7 @@ fn window_controls(ui: &mut Ui, rect: Rect, maximized: bool) {
     let w = rect.width() / 3.0;
     let items: [(Icon, &str, u8); 3] = [
         (icons::ICON_REMOVE, t("Minimize"), 0),
-        (if maximized { icons::ICON_FILTER_NONE } else { icons::ICON_CROP_SQUARE }, t("Maximize"), 1),
+        (if maximized { icons::ICON_FILTER_NONE } else { icons::ICON_CROP_SQUARE }, if maximized { t("Restore") } else { t("Maximize") }, 1),
         (icons::ICON_CLOSE, t("Close"), 2),
     ];
     for (k, (icon, tip, kind)) in items.into_iter().enumerate() {
@@ -209,8 +209,7 @@ fn window_controls(ui: &mut Ui, rect: Rect, maximized: bool) {
 /// resize started this frame (so the title bar does not start a drag).
 pub fn resize_handles(ctx: &egui::Context) -> bool {
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-    let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-    if maximized || fullscreen {
+    if maximized {
         return false;
     }
     let screen = ctx.content_rect();

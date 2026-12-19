@@ -16,6 +16,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, card: Rect) {
     let width = 430.0f32.min(card.width() - 24.0);
     let pos = pos2(card.max.x - width - 14.0, card.min.y + 8.0);
     let mut close = false;
+    let mut find_text_focused = false;
     egui::Area::new(Id::new(("find-bar", app.tabs[ti].id)))
         .order(egui::Order::Middle)
         .fixed_pos(pos)
@@ -49,6 +50,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, card: Rect) {
                                 .horizontal_align(egui::Align::Min).vertical_align(egui::Align::Center)
                                 .desired_width(fr.width() - 16.0),
                         );
+                        find_text_focused |= resp.has_focus();
                         if tab.find_focus {
                             tab.find_focus = false;
                             resp.request_focus();
@@ -110,6 +112,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, card: Rect) {
                     });
                 });
         });
+    app.text_input_focused |= find_text_focused;
     if close {
         let tab = &mut app.tabs[ti];
         tab.find = None;

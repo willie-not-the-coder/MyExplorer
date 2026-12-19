@@ -9,7 +9,7 @@ use crate::model::{
     DriveInfo, EntryExtra, FileEntry, Location, SortColumn, SortSpec, ViewMode,
 };
 use crate::search::{self, Matcher};
-use crate::settings::{MaterialMode, Settings, ThemePref};
+use crate::settings::{Settings, ThemePref, WindowEffectSettings};
 use crate::tab::{Rename, Tab};
 use crate::ui::theme::{self, Palette};
 use crate::util;
@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 pub struct Clip {
     pub paths: Vec<PathBuf>,
     pub cut: bool,
+    /// Clipboard sequence captured after a successful CF_HDROP write. If the
+    /// system clipboard changes later, this cached selection is no longer used.
+    pub sequence: Option<u32>,
 }
 
 #[derive(Default)]
@@ -96,6 +99,16 @@ pub struct DragPayload {
     pub paths: Vec<PathBuf>,
 }
 
+#[derive(Clone)]
+pub struct DragCandidate {
+    pub start: egui::Pos2,
+    pub tab_id: u64,
+    pub source_index: u32,
+    pub select_source_on_start: bool,
+    pub payload: DragPayload,
+}
+
+
 /// Actions requested by the UI, executed after the frame's widgets.
 pub enum Cmd {
     Navigate(Location),
@@ -137,6 +150,7 @@ pub enum Cmd {
     NativeMenu(Vec<PathBuf>),
     SendBluetooth(Vec<PathBuf>),
     CreateDesktopShortcuts(Vec<PathBuf>),
+    OpenPortableDevice(crate::model::PortableDeviceInfo),
     Pin(PathBuf),
     Unpin(PathBuf),
     SetView(ViewMode),
@@ -192,6 +206,8 @@ pub struct App {
     pub active: usize,
     next_tab_id: u64,
     pub drives: Vec<DriveInfo>,
+    pub portable_devices: Vec<crate::model::PortableDeviceInfo>,
+    last_device_refresh: Instant,
     pub pins: Vec<PathBuf>,
     pub recent: Vec<db::RecentItem>,
     pub clip: Option<Clip>,
@@ -199,6 +215,10 @@ pub struct App {
     pub cmds: Vec<Cmd>,
     pub dialog: Option<Dialog>,
     pub conflict: Option<ConflictUi>,
+    /// Native shell context menus must be invoked after egui has completed the
+    /// frame that closes its custom popup.  Keeping the request here prevents
+    /// the Windows menu and MyExplorer's menu from being displayed together.
+    pub native_menu_pending: Option<Vec<PathBuf>>,
     pub toasts: Vec<(String, Instant)>,
     pub preview: PreviewState,
     dirty_dirs: HashMap<PathBuf, Instant>,
@@ -207,11 +227,16 @@ pub struct App {
     pub focus_search: bool,
     pub clipboard_has_files: bool,
     last_clip_poll: Instant,
-    theme_key: Option<(bool, [u8; 3], MaterialMode, crate::settings::CornerStyle)>,
+    theme_key: Option<(bool, [u8; 3], WindowEffectSettings, crate::settings::CornerStyle)>,
     pub thumb_count: i64,
     pub started: Instant,
     pub first_frame_done: bool,
     pub drop_hover_target: Option<PathBuf>,
+    /// Stable source payload kept while egui's pointer leaves the viewport;
+    /// the Windows OLE loop takes ownership once the cursor crosses the HWND.
+    pub drag_out_pending: Option<DragPayload>,
+    /// Mouse-down candidate retained until the pointer crosses the drag threshold.
+    pub drag_candidate: Option<DragCandidate>,
     pub palette: Option<crate::ui::palette::PaletteState>,
     /// Settings as they were when the Options dialog opened ("Revert").
     pub options_snapshot: Option<Settings>,
@@ -222,6 +247,8 @@ pub struct App {
     pub compress_ui: Option<crate::ui::compressdlg::CompressUi>,
     /// Fonts must be reinstalled (text rendering option changed).
     pub fonts_dirty: bool,
+    /// True only when one of MyExplorer's editable text controls owns focus.
+    pub text_input_focused: bool,
 }
 
 static NEXT_REQ: AtomicU64 = AtomicU64::new(1);
@@ -232,7 +259,36 @@ fn next_req() -> u64 {
 static NEXT_PROPS: AtomicU64 = AtomicU64::new(1);
 static NEXT_DISK_SCAN: AtomicU64 = AtomicU64::new(1);
 
+fn clipboard_sequence_matches(cached: Option<u32>, current: Option<u32>) -> bool {
+    cached.is_none() || cached == current
+}
+
+/// egui's logical matching normalizes Ctrl on Windows/Linux and Command on macOS.
+/// Comparing the raw `command` field alone is not reliable for native integrations.
+fn shortcut_matches(mut actual: Modifiers, expected: Modifiers) -> bool {
+    // Native event sources may set Ctrl but leave egui's logical `command`
+    // alias false. Normalize the alias before exact matching; this preserves
+    // Shift/Alt and prevents Ctrl+Shift from matching plain Ctrl shortcuts.
+    #[cfg(target_os = "macos")]
+    { actual.command |= actual.mac_cmd; }
+    #[cfg(not(target_os = "macos"))]
+    { actual.command |= actual.ctrl; }
+    actual.matches_exact(expected)
+}
+
 impl App {
+    /// True when the current OS clipboard or MyExplorer's current internal
+    /// clipboard contains files. Cached file paths are ignored after a newer
+    /// external clipboard sequence replaces them.
+    pub fn has_current_file_clipboard(&self) -> bool {
+        let current_sequence = crate::platform::clipboard_sequence_number();
+        let local = self.clip.as_ref().is_some_and(|clip| {
+            !clip.paths.is_empty()
+                && (clip.paths.iter().any(|path| crate::archive::split_virtual(path).is_some())
+                    || clipboard_sequence_matches(clip.sequence, current_sequence))
+        });
+        local || crate::platform::clipboard_has_files()
+    }
     pub fn new(ctx: &egui::Context, start: Option<PathBuf>, s: Settings) -> App {
         let startup_started = Instant::now();
         crate::startup::log("App::new: begin");
@@ -265,6 +321,8 @@ impl App {
             active: 0,
             next_tab_id: 1,
             drives: crate::fs::drives::cached(),
+            portable_devices: Vec::new(),
+            last_device_refresh: Instant::now(),
             pins,
             recent: Vec::new(),
             clip: None,
@@ -272,6 +330,7 @@ impl App {
             cmds: Vec::new(),
             dialog: None,
             conflict: None,
+            native_menu_pending: None,
             toasts: Vec::new(),
             preview: PreviewState::default(),
             dirty_dirs: HashMap::new(),
@@ -285,6 +344,8 @@ impl App {
             started: Instant::now(),
             first_frame_done: false,
             drop_hover_target: None,
+            drag_out_pending: None,
+            drag_candidate: None,
             palette: None,
             options_snapshot: None,
             options_tab: crate::settings::OptCat::General,
@@ -292,6 +353,7 @@ impl App {
             restarting: false,
             compress_ui: None,
             fonts_dirty: false,
+            text_input_focused: false,
         };
         app.apply_theme(ctx);
         crate::startup::log("App::new: base application state and theme initialized");
@@ -347,14 +409,27 @@ impl App {
                 .ok();
         }
         crate::startup::log("App::new: initial folder state ready; filesystem paths and SQLite lists will hydrate asynchronously");
-        crate::updater::cleanup();
-        if let (Some((reg, crate::platform::DefaultScope::User)), Ok(exe)) =
-            (crate::platform::default_file_manager(), std::env::current_exe())
-        {
-            if !util::paths_equal(&reg, &exe) {
-                let _ = crate::platform::set_default_file_manager_in(&exe, crate::platform::DefaultScope::User);
-            }
-        }
+        // These are housekeeping tasks, not launch prerequisites. Registry
+        // probes/repairs and stale-update cleanup can touch slow disk or shell
+        // state, so run them off the UI thread after the first window is ready.
+        let _ = std::thread::Builder::new()
+            .name("startup-maintenance".into())
+            .spawn(|| {
+                crate::updater::cleanup();
+                if let (Some((registered, crate::platform::DefaultScope::User)), Ok(exe)) =
+                    (crate::platform::default_file_manager(), std::env::current_exe())
+                {
+                    if !util::paths_equal(&registered, &exe) {
+                        if let Err(error) = crate::platform::set_default_file_manager_in(
+                            &exe,
+                            crate::platform::DefaultScope::User,
+                        ) {
+                            crate::startup::log(format!("background default-file-manager repair failed: {error}"));
+                        }
+                    }
+                }
+                crate::startup::log("background startup maintenance completed");
+            });
         if app.s.update_check && util::now_unix() - app.s.update_last_check >= crate::updater::AUTO_CHECK_INTERVAL {
             app.s.update_last_check = util::now_unix();
             app.mark_settings_dirty();
@@ -427,7 +502,9 @@ impl App {
         crate::fs::ops::set_options(s.copy_options());
         crate::search::set_options(s.search_use_index, s.search_system_dirs);
         if s.theme != old.theme || s.accent != old.accent || s.ui_scale != old.ui_scale
-            || s.material != old.material || s.corner_style != old.corner_style {
+            || s.dark_window_effect != old.dark_window_effect
+            || s.light_window_effect != old.light_window_effect
+            || s.corner_style != old.corner_style {
             self.force_theme_refresh();
         }
         if s.text_rendering != old.text_rendering || s.font_family != old.font_family {
@@ -472,9 +549,8 @@ impl App {
         match self.s.theme {
             ThemePref::Dark => true,
             ThemePref::Light => false,
-            ThemePref::Default => ctx
-                .system_theme()
-                .map(|t| t == egui::Theme::Dark)
+            ThemePref::Default => crate::platform::system_dark_theme()
+                .or_else(|| ctx.system_theme().map(|theme| theme == egui::Theme::Dark))
                 .unwrap_or(false),
         }
     }
@@ -485,49 +561,21 @@ impl App {
         }
         let dark = self.is_dark(ctx);
         let seed = theme::seed_color(self.s.accent);
-        if self.theme_key == Some((dark, seed, self.s.material, self.s.corner_style)) {
+        let effect = self.s.window_effect(dark);
+        let key = (dark, seed, effect, self.s.corner_style);
+        if self.theme_key == Some(key) {
             return;
         }
-        self.theme_key = Some((dark, seed, self.s.material, self.s.corner_style));
+        self.theme_key = Some(key);
         self.pal = theme::palette(seed, dark);
-        match self.s.material {
-            MaterialMode::Solid => {
-                let opaque = |c: egui::Color32| egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 255);
-                self.pal.bg = opaque(self.pal.bg);
-                self.pal.card = opaque(self.pal.card);
-                self.pal.surface = opaque(self.pal.surface);
-                self.pal.surface_lowest = opaque(self.pal.surface_lowest);
-                self.pal.surface_low = opaque(self.pal.surface_low);
-                self.pal.surface_container = opaque(self.pal.surface_container);
-                self.pal.surface_high = opaque(self.pal.surface_high);
-                self.pal.surface_highest = opaque(self.pal.surface_highest);
-                self.pal.primary_container = opaque(self.pal.primary_container);
-                self.pal.secondary_container = opaque(self.pal.secondary_container);
-                self.pal.outline_variant = opaque(self.pal.outline_variant);
-            }
-            MaterialMode::Glass | MaterialMode::Acrylic => {
-                let alpha = match self.s.material {
-                    MaterialMode::Glass => 208,
-                    MaterialMode::Acrylic => 178,
-                    MaterialMode::Solid => 255,
-                };
-                let tint = |c: egui::Color32| egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha);
-                self.pal.bg = tint(self.pal.bg);
-                self.pal.card = tint(self.pal.card);
-                self.pal.surface = tint(self.pal.surface);
-                self.pal.surface_lowest = tint(self.pal.surface_lowest);
-                self.pal.surface_low = tint(self.pal.surface_low);
-                self.pal.surface_container = tint(self.pal.surface_container);
-                self.pal.surface_high = tint(self.pal.surface_high);
-                self.pal.surface_highest = tint(self.pal.surface_highest);
-                self.pal.primary_container = tint(self.pal.primary_container);
-                self.pal.secondary_container = tint(self.pal.secondary_container);
-                self.pal.outline_variant = tint(self.pal.outline_variant);
-            }
-        }
-        theme::apply(ctx, &self.pal, self.s.corner_style);
+        let window_effect_active = cfg!(windows)
+            && effect.mode != crate::settings::WindowEffectMode::Disabled;
+        theme::apply_window_effect_surfaces(&mut self.pal, window_effect_active);
+        // Set egui's theme first, then install the final app palette once.
+        // Window effects are a single native HWND backdrop; the root surfaces
+        // are cleared only to let that effect show through the app client area.
         ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
-        theme::apply(ctx, &self.pal, self.s.corner_style);
+        theme::apply(ctx, &self.pal, self.s.corner_style, window_effect_active);
         crate::ui::textrender::apply_style(ctx);
     }
 
@@ -757,6 +805,15 @@ impl App {
 
     /// Re-reads the current location. `silent` keeps the current content
     /// on screen until the new listing is complete (used for auto refresh).
+    /// Marks the active location dirty after an external shell context-menu
+    /// action.  All tabs showing the same directory are refreshed together by
+    /// the normal watcher/debounce path.
+    pub fn mark_active_directory_dirty(&mut self) {
+        if let Some(dir) = self.tab().loc.path().map(|path| path.to_path_buf()) {
+            self.dirty_dirs.entry(dir).or_insert_with(Instant::now);
+        }
+    }
+
     pub fn refresh(&mut self, ti: usize, silent: bool) {
         let t = &mut self.tabs[ti];
         match t.loc.clone() {
@@ -848,6 +905,10 @@ impl App {
                 self.dialog = Some(self.make_props(vec![e.path.clone()], Some(e)));
                 return;
             }
+            if !e.is_virtual() && !e.is_dir && self.should_open_with_winrar(&e.path) {
+                self.open_file(&e.path);
+                continue;
+            }
             let target = if e.is_virtual() {
                 match &self.tabs[ti].loc {
                     Location::Archive { archive, inner } => {
@@ -895,8 +956,21 @@ impl App {
         }
     }
 
+    fn should_open_with_winrar(&self, path: &Path) -> bool {
+        cfg!(windows)
+            && self.s.system_icons
+            && self.s.open_archives_with_winrar
+            && path.is_file()
+            && crate::archive::is_winrar_supported_archive(path)
+    }
+
     pub fn open_file(&mut self, path: &Path) {
-        match crate::platform::open_path(path) {
+        let result = if self.should_open_with_winrar(path) {
+            crate::platform::open_with_winrar(path)
+        } else {
+            crate::platform::open_path(path)
+        };
+        match result {
             Ok(()) => {
                 db::send(db::DbCmd::AddRecent {
                     path: path.to_string_lossy().into_owned(),
@@ -973,7 +1047,17 @@ impl App {
 
     pub fn process_events(&mut self, ctx: &egui::Context) {
         self.poll_updater(ctx);
-        let events = crate::events::drain(2000);
+        if matches!(self.tab().loc, Location::ThisPc)
+            && self.last_device_refresh.elapsed() >= Duration::from_secs(8)
+        {
+            self.last_device_refresh = Instant::now();
+            crate::fs::drives::refresh_async();
+        }
+        // Process a bounded number of worker messages per frame. A large
+        // directory can enqueue many 4K-entry batches; draining thousands at
+        // once steals time from input and window animation. events::drain
+        // schedules another repaint whenever work remains queued.
+        let events = crate::events::drain(8);
         for ev in events {
             match ev {
                 AppEvent::ListSnapshot { tab, req, entries } => {
@@ -1088,6 +1172,7 @@ impl App {
                     self.tree.children.insert(path, dirs);
                 }
                 AppEvent::Drives(d) => self.drives = d,
+                AppEvent::PortableDevices(devices) => self.portable_devices = devices,
                 AppEvent::OpFinished {
                     error,
                     refresh,
@@ -1381,7 +1466,9 @@ impl App {
                 self.open_entries(ti, idxs, new_tab);
             }
             Cmd::OpenPath(p) => {
-                if let Some((archive, inner)) = crate::archive::split_virtual(&p) {
+                if self.should_open_with_winrar(&p) {
+                    self.open_file(&p);
+                } else if let Some((archive, inner)) = crate::archive::split_virtual(&p) {
                     let parent = inner.rsplit_once('/').map(|(a, _)| a.to_string()).unwrap_or_default();
                     self.navigate(ti, Location::Archive { archive, inner: parent }, true);
                     self.tabs[ti].select_after_load = vec![p];
@@ -1420,14 +1507,27 @@ impl App {
                 if paths.is_empty() || matches!(self.tab().loc, Location::RecycleBin) {
                     return;
                 }
-                if !in_archive {
-                    crate::platform::set_clipboard_files(&paths, cut);
+                let os_clipboard_written = !in_archive && crate::platform::set_clipboard_files(&paths, cut);
+                if !in_archive && !os_clipboard_written {
+                    crate::startup::log("CF_HDROP clipboard write failed; keeping an in-process fallback");
                 }
-                self.clip = Some(Clip { paths, cut });
+                crate::startup::log(format!(
+                    "file clipboard prepared: paths={}, cut={}, os_cf_hdrop_written={}",
+                    paths.len(), cut, os_clipboard_written
+                ));
+                // Capture the current sequence even if OpenClipboard was busy
+                // and the OS write failed. If another application later replaces
+                // the clipboard, its sequence changes and the external CF_HDROP
+                // is preferred over this cached fallback.
+                let sequence = crate::platform::clipboard_sequence_number();
+                self.clip = Some(Clip { paths, cut, sequence });
             }
             Cmd::Paste => {
                 if let Some(dir) = self.tab().loc.target_dir().map(Path::to_path_buf) {
+                    crate::startup::log(format!("file paste command dispatched to {}", dir.display()));
                     self.paste_into(dir);
+                } else {
+                    crate::startup::log("file paste ignored: active location has no filesystem target");
                 }
             }
             Cmd::PasteInto(dir) => self.paste_into(dir),
@@ -1497,6 +1597,7 @@ impl App {
                         path: e.path.clone(),
                         text: e.name.to_string(),
                         init: true,
+                        selection: None,
                     });
                     t.focus = Some(idx);
                     t.scroll_to_focus = true;
@@ -1527,6 +1628,7 @@ impl App {
                                 path: p.clone(),
                                 text: util::file_name_of(&p),
                                 init: true,
+                                selection: None,
                             });
                         }
                     }
@@ -1569,12 +1671,8 @@ impl App {
             Cmd::NativeMenu(paths) => {
                 if !paths.is_empty() {
                     egui::Popup::close_all(ctx);
-                    if let Err(e) = crate::platform::show_native_context_menu(&paths) {
-                        self.error(t("Error"), e);
-                    }
-                    self.dirty_dirs.extend(
-                        self.tab().loc.path().map(|p| (p.to_path_buf(), Instant::now())),
-                    );
+                    self.native_menu_pending = Some(paths);
+                    ctx.request_repaint();
                 }
             }
             Cmd::Pin(p) => {
@@ -1695,15 +1793,32 @@ impl App {
                 }
             }
             Cmd::SendBluetooth(paths) => {
-                match crate::platform::send_to_bluetooth(&paths) {
-                    Ok(()) => self.toast(t("Bluetooth File Transfer opened")),
-                    Err(e) => self.error(t("Send to Bluetooth"), e),
+                if paths.is_empty() {
+                    self.error(
+                        t("Send to Bluetooth"),
+                        t("Select files to send").to_string(),
+                    );
+                } else if crate::platform::has_native_context_menu() {
+                    // The Windows shell Send to handler needs the selected
+                    // paths. Defer its context menu until egui closes ours.
+                    self.native_menu_pending = Some(paths);
+                    self.toast(t("Choose Bluetooth File Transfer from Send to"));
+                } else {
+                    self.error(
+                        t("Send to Bluetooth"),
+                        t("Only available on Windows").to_string(),
+                    );
                 }
             }
             Cmd::CreateDesktopShortcuts(paths) => {
                 match crate::platform::create_desktop_shortcuts(&paths) {
                     Ok(count) => self.toast(&format!("{} {}", count, t("Desktop shortcuts created"))),
                     Err(e) => self.error(t("Create desktop shortcut"), e),
+                }
+            }
+            Cmd::OpenPortableDevice(device) => {
+                if let Err(error) = crate::platform::open_portable_device(&device) {
+                    self.error(t("Portable device"), error);
                 }
             }
             Cmd::DefaultFileManager { set, machine } => {
@@ -1962,18 +2077,35 @@ impl App {
     }
 
     fn paste_into(&mut self, dir: PathBuf) {
-        let internal_virtual = self
-            .clip
-            .as_ref()
+        // Prefer MyExplorer's cached selection only while it still represents
+        // the current OS clipboard. This prevents Ctrl+V from pasting stale
+        // paths after the user copied something in another application.
+        let current_sequence = crate::platform::clipboard_sequence_number();
+        let local_clip = self.clip.as_ref().filter(|clip| {
+            clip.paths.iter().any(|path| crate::archive::split_virtual(path).is_some())
+                || clipboard_sequence_matches(clip.sequence, current_sequence)
+        });
+        let internal_virtual = local_clip
             .is_some_and(|c| c.paths.iter().any(|p| crate::archive::split_virtual(p).is_some()));
         let system = if internal_virtual { None } else { crate::platform::get_clipboard_files() };
-        let (paths, cut) = match system {
-            Some((p, cut)) if !p.is_empty() => (p, cut),
-            _ => match &self.clip {
-                Some(c) => (c.paths.clone(), c.cut),
-                None => return,
-            },
+        let (paths, cut) = if let Some(clip) = local_clip {
+            (clip.paths.clone(), clip.cut)
+        } else {
+            match system {
+                Some((paths, cut)) if !paths.is_empty() => (paths, cut),
+                _ => {
+                    crate::startup::log(format!(
+                        "file paste has no usable CF_HDROP source (local_clip={}, os_clipboard_files={})",
+                        self.clip.is_some(), crate::platform::clipboard_has_files()
+                    ));
+                    self.toast(t("No accessible files are available on the clipboard"));
+                    return;
+                }
+            }
         };
+        crate::startup::log(format!(
+            "file paste accepted: paths={}, cut={}, target={}", paths.len(), cut, dir.display()
+        ));
         if cut {
             ops::start(Op::Move { srcs: paths, dest: dir });
             self.clip = None;
@@ -2076,10 +2208,58 @@ impl App {
     }
 
     // -----------------------------------------------------------------------
+    // File drag source
+
+    /// Promote a pressed file row to a persistent in-app drag once it moves
+    /// beyond four points. This is independent of egui's transient
+    /// `Response::drag_started_by` event, which may be missed when a pointer
+    /// leaves an undecorated native viewport.
+    pub fn advance_file_drag(&mut self, ctx: &egui::Context) {
+        let Some(candidate) = self.drag_candidate.clone() else { return };
+        let (egui_down, pointer, escape) = ctx.input(|i| (
+            i.pointer.button_down(egui::PointerButton::Primary),
+            i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
+            i.key_pressed(Key::Escape),
+        ));
+        // Windows may stop delivering egui pointer-button state after the
+        // pointer crosses the undecorated HWND. Keep the native key state as
+        // the source of truth for external drag promotion, with egui as the
+        // non-Windows/in-window fallback.
+        let down = egui_down || (crate::platform::has_native_drag() && crate::platform::primary_button_down());
+        if !down || escape {
+            self.drag_candidate = None;
+            return;
+        }
+        let distance = crate::platform::cursor_distance_from_client(candidate.start, ctx.pixels_per_point())
+            .or_else(|| pointer.map(|pos| pos.distance(candidate.start)))
+            .unwrap_or(0.0);
+        if distance <= 4.0 {
+            return;
+        }
+        if candidate.select_source_on_start {
+            if let Some(ti) = self.tabs.iter().position(|tab| tab.id == candidate.tab_id) {
+                self.tabs[ti].select_only(candidate.source_index);
+                self.active = ti;
+                self.update_preview();
+            }
+        }
+        self.drag_out_pending = Some(candidate.payload.clone());
+        egui::DragAndDrop::set_payload(ctx, candidate.payload);
+        self.drag_candidate = None;
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        ctx.request_repaint();
+    }
+
+
+    // -----------------------------------------------------------------------
     // Keyboard
 
     pub fn handle_keys(&mut self, ctx: &egui::Context) {
-        let text_focus = ctx.egui_wants_keyboard_input();
+        // A rename editor owns clipboard shortcuts for its entire lifetime.
+        // The app-level file commands must not win a frame where the popup or
+        // a right-click temporarily moves focus away from the TextEdit widget.
+        let rename_active = self.tabs.get(self.active).is_some_and(|tab| tab.rename.is_some());
+        let text_focus = self.text_input_focused || rename_active || ctx.egui_wants_keyboard_input();
         let modal = self.dialog.is_some() || self.conflict.is_some();
         let sc = |m: Modifiers, k: Key| KeyboardShortcut::new(m, k);
         let consume = |s: KeyboardShortcut| {
@@ -2088,10 +2268,7 @@ impl App {
                 i.events.retain(|e| {
                     let is = match e {
                         egui::Event::Key { key, modifiers, pressed: true, .. } => {
-                            *key == s.logical_key
-                                && modifiers.alt == s.modifiers.alt
-                                && modifiers.shift == s.modifiers.shift
-                                && modifiers.command == s.modifiers.command
+                            *key == s.logical_key && shortcut_matches(*modifiers, s.modifiers)
                         }
                         egui::Event::Copy => {
                             s.logical_key == Key::C
@@ -2119,7 +2296,23 @@ impl App {
         let alt = Modifiers::ALT;
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
 
+        // The custom caption removes WS_SYSMENU to prevent native caption
+        // buttons from reappearing during layered-window transitions. Preserve
+        // the expected close shortcut in the application's own event path.
+        if consume(sc(alt, Key::F4)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         if modal {
+            return;
+        }
+        // F11 toggles a borderless work-area maximize rather than native
+        // monitor fullscreen. This preserves the Windows taskbar and reuses
+        // the same window/effect lifecycle as the custom maximize button.
+        if consume(sc(none, Key::F11)) {
+            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            ctx.request_repaint();
             return;
         }
         if consume(sc(ctrl, Key::K)) || consume(sc(ctrl, Key::P)) || consume(sc(ctrl, Key::E)) {
@@ -2220,15 +2413,14 @@ impl App {
             self.cmds.push(Cmd::CopyPath);
         }
 
+        // Preserve normal text editing in the address/find fields.  Clicking
+        // a file row explicitly surrenders focus (see content.rs), so file
+        // shortcuts are routed to the explorer instead of a stale TextEdit.
         if text_focus {
             return;
         }
-        let browsing = !matches!(self.tab().loc, Location::Home | Location::ThisPc);
         if consume(sc(none, Key::Backspace)) {
             self.cmds.push(Cmd::Back);
-        }
-        if !browsing {
-            return;
         }
         if consume(sc(ctrl, Key::A)) {
             self.cmds.push(Cmd::SelectAll);
@@ -2236,19 +2428,22 @@ impl App {
         if consume(sc(ctrl, Key::C)) {
             self.cmds.push(Cmd::Copy);
         }
-        if consume(sc(ctrl, Key::X)) {
+        let can_cut = !matches!(self.tab().loc, Location::ThisPc | Location::RecycleBin | Location::Archive { .. });
+        let can_delete = !matches!(self.tab().loc, Location::ThisPc | Location::Archive { .. });
+        if can_cut && consume(sc(ctrl, Key::X)) {
             self.cmds.push(Cmd::Cut);
         }
         if consume(sc(ctrl, Key::V)) {
+            crate::startup::log("Ctrl+V: logical shortcut consumed by App::handle_keys");
             self.cmds.push(Cmd::Paste);
         }
         if consume(sc(ctrl, Key::Z)) {
             self.cmds.push(Cmd::Undo);
         }
-        if consume(sc(shift, Key::Delete)) {
+        if can_delete && consume(sc(shift, Key::Delete)) {
             self.cmds.push(Cmd::Delete { permanent: true });
         }
-        if consume(sc(none, Key::Delete)) || consume(sc(ctrl, Key::D)) {
+        if can_delete && (consume(sc(none, Key::Delete)) || consume(sc(ctrl, Key::D))) {
             self.cmds.push(Cmd::Delete { permanent: false });
         }
         if consume(sc(shift, Key::F10)) && crate::platform::has_native_context_menu() {
@@ -2258,6 +2453,9 @@ impl App {
             self.cmds.push(Cmd::Rename);
         }
         if consume(sc(none, Key::Escape)) {
+            self.drag_candidate = None;
+            self.drag_out_pending = None;
+            egui::DragAndDrop::clear_payload(ctx);
             self.tab_mut().clear_selection();
         }
         if consume(sc(none, Key::Enter)) {
@@ -2430,4 +2628,49 @@ fn list_trash(tab: u64, req: u64) {
             }
         })
         .ok();
+}
+
+#[cfg(test)]
+mod shortcut_matching_tests {
+    use super::shortcut_matches;
+    use egui::Modifiers;
+
+    #[test]
+    fn control_modifier_matches_command_shortcuts() {
+        let control_only = Modifiers { ctrl: true, command: false, ..Modifiers::default() };
+        assert!(shortcut_matches(control_only, Modifiers::COMMAND));
+    }
+
+    #[test]
+    fn unmodified_key_does_not_match_command_shortcut() {
+        assert!(!shortcut_matches(Modifiers::NONE, Modifiers::COMMAND));
+    }
+
+    #[test]
+    fn shift_is_preserved_for_shortcut_matching() {
+        let control_shift = Modifiers { ctrl: true, shift: true, ..Modifiers::default() };
+        assert!(shortcut_matches(control_shift, Modifiers::COMMAND | Modifiers::SHIFT));
+        assert!(!shortcut_matches(control_shift, Modifiers::COMMAND));
+    }
+}
+
+#[cfg(test)]
+mod clipboard_sequence_tests {
+    use super::clipboard_sequence_matches;
+
+    #[test]
+    fn local_clipboard_is_used_while_os_clipboard_sequence_is_unchanged() {
+        assert!(clipboard_sequence_matches(Some(12), Some(12)));
+    }
+
+    #[test]
+    fn external_clipboard_replacement_invalidates_cached_file_paths() {
+        assert!(!clipboard_sequence_matches(Some(12), Some(13)));
+        assert!(!clipboard_sequence_matches(Some(12), None));
+    }
+
+    #[test]
+    fn platforms_without_a_sequence_number_keep_the_in_process_clipboard() {
+        assert!(clipboard_sequence_matches(None, None));
+    }
 }

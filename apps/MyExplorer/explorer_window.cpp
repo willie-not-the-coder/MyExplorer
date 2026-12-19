@@ -5203,7 +5203,15 @@ void ExplorerWindow::show_context_menu_at(POINT client_pt) {
             };
             const UINT send_cmd = show_liquid_popup_menu(hwnd_, screen_pt, send_items, theme_, dpi_, reduced_motion_);
             if (send_cmd == send_bluetooth_id) {
-                HINSTANCE launched = ShellExecuteW(hwnd_, L"open", L"fsquirt.exe", L"-send", nullptr, SW_SHOWNORMAL);
+                // Build command line with selected file paths for Bluetooth send
+                std::wstring cmd_line = L"fsquirt.exe -send";
+                for (size_t i = 0; i < paths.size(); ++i) {
+                    if (i == 0) cmd_line += L" ";
+                    cmd_line += L"\"";
+                    cmd_line += powershell_quote(paths[i]);
+                    cmd_line += L"\"";
+                }
+                HINSTANCE launched = ShellExecuteW(hwnd_, L"open", L"fsquirt.exe", cmd_line.c_str(), nullptr, SW_SHOWNORMAL);
                 if (reinterpret_cast<INT_PTR>(launched) <= 32) {
                     MessageBoxW(hwnd_, L"The Windows Bluetooth File Transfer utility is unavailable on this PC.",
                                 L"MyExplorer - Bluetooth", MB_OK | MB_ICONINFORMATION);
@@ -7160,7 +7168,19 @@ LRESULT ExplorerWindow::wnd_proc(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
 
-        case WM_TIMER:
+        case WM_SYSCOMMAND: {
+                // Handle taskbar clicks: minimize/restore when user clicks the app icon in the taskbar
+                if (wp == SC_MINIMIZE || wp == SC_RESTORE) {
+                    if (IsIconic(hwnd_)) {
+                        ShowWindow(hwnd_, SW_RESTORE);
+                    } else {
+                        ShowWindow(hwnd_, SW_MINIMIZE);
+                    }
+                    return 0;
+                }
+                break;
+            }
+            case WM_TIMER:
             if (wp == RENAME_HOLD_TIMER_ID) {
                 KillTimer(hwnd_, RENAME_HOLD_TIMER_ID);
                 const int hit = rename_hold_hit_;

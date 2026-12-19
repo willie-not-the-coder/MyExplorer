@@ -348,6 +348,7 @@ pub fn item_menu(app: &mut App, ui: &mut Ui) {
         menu_separator(ui);
         if menu_item(ui, Some(icons::ICON_OPEN_IN_NEW_DOWN), t("Show more options"), Some("Shift+F10"), true).clicked() {
             app.cmds.push(Cmd::NativeMenu(sel.iter().map(|e| e.path.clone()).collect()));
+            ui.close();
         }
     }
 }

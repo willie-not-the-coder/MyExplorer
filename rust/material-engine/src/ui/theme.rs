@@ -30,8 +30,15 @@ pub struct Palette {
     pub warning: Color32,
     pub scrim: Color32,
     pub shadow: Color32,
-    /// Window chrome background (title bar, toolbars, navigation pane).
+    /// Opaque semantic background used for the selected ribbon tab.
     pub bg: Color32,
+    /// Main window/panel background surface.
+    pub window_surface: Color32,
+    /// Main chrome surfaces, made clear while a native window effect is active.
+    pub ribbon_surface: Color32,
+    pub address_surface: Color32,
+    pub command_surface: Color32,
+    pub sidebar_surface: Color32,
     /// Background of the main content card.
     pub card: Color32,
     pub folder: Color32,
@@ -206,6 +213,11 @@ pub fn palette(seed: [u8; 3], dark: bool) -> Palette {
             scrim: Color32::from_black_alpha(90),
             shadow: Color32::from_black_alpha(40),
             bg: n(94.0),
+            window_surface: n(94.0),
+            ribbon_surface: n(90.0),
+            address_surface: n(94.0),
+            command_surface: n(94.0),
+            sidebar_surface: n(94.0),
             card: n(99.0),
             folder: Color32::from_rgb(0xF2, 0xB7, 0x05),
             folder_dark: Color32::from_rgb(0xD9, 0x9A, 0x00),
@@ -238,6 +250,11 @@ pub fn palette(seed: [u8; 3], dark: bool) -> Palette {
             scrim: Color32::from_black_alpha(140),
             shadow: Color32::from_black_alpha(90),
             bg: n(10.0),
+            window_surface: n(10.0),
+            ribbon_surface: n(4.0),
+            address_surface: n(10.0),
+            command_surface: n(10.0),
+            sidebar_surface: n(10.0),
             card: n(14.0),
             folder: Color32::from_rgb(0xFF, 0xC8, 0x3D),
             folder_dark: Color32::from_rgb(0xE0, 0xA4, 0x1A),
@@ -295,7 +312,27 @@ mod corner_radius_tests {
     }
 }
 
-pub fn apply(ctx: &egui::Context, p: &Palette, corner_style: crate::settings::CornerStyle) {
+/// Clear only the window-level surfaces while a native Flutter-Acrylic effect
+/// is active. This is not a per-surface opacity engine: the OS effect is applied
+/// once to MyExplorer's HWND, and the root egui surfaces simply let it show through.
+pub fn apply_window_effect_surfaces(p: &mut Palette, enabled: bool) {
+    if !enabled {
+        return;
+    }
+    p.window_surface = Color32::TRANSPARENT;
+    p.ribbon_surface = Color32::TRANSPARENT;
+    p.address_surface = Color32::TRANSPARENT;
+    p.command_surface = Color32::TRANSPARENT;
+    p.sidebar_surface = Color32::TRANSPARENT;
+    p.card = Color32::TRANSPARENT;
+}
+
+pub fn apply(
+    ctx: &egui::Context,
+    p: &Palette,
+    corner_style: crate::settings::CornerStyle,
+    window_effect_active: bool,
+) {
     let mut style = (*ctx.global_style()).clone();
     let mut v = if p.dark {
         egui::Visuals::dark()
@@ -304,10 +341,24 @@ pub fn apply(ctx: &egui::Context, p: &Palette, corner_style: crate::settings::Co
     };
     v.dark_mode = p.dark;
     v.override_text_color = None;
-    // Preserve p's alpha channel so Glass/Acrylic allow DWM backdrop blur
-    // through surfaces while Solid stays fully opaque.
-    v.panel_fill = p.bg;
-    v.window_fill = p.surface_container;
+    // Flutter-Acrylic acts on the HWND background. Keep the app's root panels
+    // clear only while one of the six native window effects is selected;
+    // normal Disabled mode retains the full Material 3 surfaces.
+    v.panel_fill = if window_effect_active { Color32::TRANSPARENT } else { p.window_surface };
+    // Menus and popups sit above the native glass/acrylic surface. Keep them
+    // almost opaque and slightly darker than the regular palette so item text
+    // stays legible without changing the transparent root client area.
+    let popup_fill = if window_effect_active {
+        let tone = if p.dark {
+            blend(p.surface_container, Color32::BLACK, 0.12)
+        } else {
+            blend(p.surface_container, Color32::BLACK, 0.055)
+        };
+        Color32::from_rgba_unmultiplied(tone.r(), tone.g(), tone.b(), 250)
+    } else {
+        p.surface_container
+    };
+    v.window_fill = popup_fill;
     v.window_stroke = Stroke::new(1.0, p.outline_variant.gamma_multiply(0.6));
     v.window_corner_radius = CornerRadius::same(corner_radius(corner_style, 20));
     v.menu_corner_radius = CornerRadius::same(corner_radius(corner_style, 14));
@@ -339,8 +390,8 @@ pub fn apply(ctx: &egui::Context, p: &Palette, corner_style: crate::settings::Co
 
     let radius = CornerRadius::same(corner_radius(corner_style, 14));
     let w = &mut v.widgets;
-    w.noninteractive.bg_fill = p.bg;
-    w.noninteractive.weak_bg_fill = p.bg;
+    w.noninteractive.bg_fill = if window_effect_active { Color32::TRANSPARENT } else { p.window_surface };
+    w.noninteractive.weak_bg_fill = if window_effect_active { Color32::TRANSPARENT } else { p.window_surface };
     w.noninteractive.bg_stroke = Stroke::new(1.0, p.outline_variant);
     w.noninteractive.fg_stroke = Stroke::new(1.0, p.on_surface);
     w.noninteractive.corner_radius = radius;

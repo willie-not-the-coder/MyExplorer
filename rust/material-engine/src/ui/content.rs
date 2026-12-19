@@ -439,6 +439,12 @@ mod drop_tests {
 /// Common interaction for an item response.
 fn handle_item(app: &mut App, ui: &Ui, resp: &Response, idx: u32, o: &Opts) {
     let ti = app.active;
+    // While the inline TextEdit is active for this item, its own response must
+    // own pointer input. Do not let the underlying file-row response process
+    // the same right-click, clear focus, start a drag, or open the item menu.
+    if app.tabs[ti].rename.as_ref().is_some_and(|rename| rename.idx == idx) {
+        return;
+    }
     let mods = ui.input(|i| i.modifiers);
     let (is_dir, path) = {
         let e = &app.tabs[ti].entries[idx as usize];
@@ -453,6 +459,14 @@ fn handle_item(app: &mut App, ui: &Ui, resp: &Response, idx: u32, o: &Opts) {
             i.pointer.interact_pos(),
         )
     });
+    if primary_pressed && resp.hovered() {
+        app.text_input_focused = false;
+        ui.ctx().memory_mut(|memory| {
+            if let Some(focused) = memory.focused() {
+                memory.surrender_focus(focused);
+            }
+        });
+    }
     if can_rename && primary_pressed && resp.hovered() {
         if let Some(pos) = pointer_pos {
             app.tabs[ti].rename_press = Some((path.clone(), pos, Instant::now()));
@@ -477,6 +491,15 @@ fn handle_item(app: &mut App, ui: &Ui, resp: &Response, idx: u32, o: &Opts) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if resp.clicked() {
+        // A click on the file surface transfers keyboard ownership away from
+        // a previously focused address/search TextEdit.  Without this, egui
+        // continues to report keyboard input wanted and Explorer shortcuts
+        // (Ctrl+C/X/V, F2, Delete) never reach App::handle_keys.
+        ui.ctx().memory_mut(|memory| {
+            if let Some(focused) = memory.focused() {
+                memory.surrender_focus(focused);
+            }
+        });
         app.tabs[ti].rename_press = None;
         let now = Instant::now();
         let slow_rename = can_rename
@@ -517,15 +540,47 @@ fn handle_item(app: &mut App, ui: &Ui, resp: &Response, idx: u32, o: &Opts) {
         app.tabs[ti].select_only(idx);
         app.update_preview();
     }
-    if resp.drag_started_by(egui::PointerButton::Primary) && !matches!(app.tabs[ti].loc, Location::RecycleBin) {
+    if primary_pressed
+        && resp.hovered()
+        && !matches!(app.tabs[ti].loc, Location::RecycleBin | Location::ThisPc | Location::Archive { .. })
+        && !app.tabs[ti].entries[idx as usize].is_virtual()
+    {
+        if let Some(start) = pointer_pos.or_else(|| ui.ctx().pointer_latest_pos()) {
+            let selected = app.tabs[ti].is_selected(idx);
+            let paths = if selected {
+                app.tabs[ti].selected_paths()
+            } else {
+                vec![path.clone()]
+            };
+            if !paths.is_empty() {
+                app.drag_candidate = Some(crate::app::DragCandidate {
+                    start,
+                    tab_id: app.tabs[ti].id,
+                    source_index: idx,
+                    select_source_on_start: !selected,
+                    payload: DragPayload { paths },
+                });
+            }
+        }
+    }
+    if resp.drag_started_by(egui::PointerButton::Primary)
+        && app.drag_candidate.is_none()
+        && !matches!(app.tabs[ti].loc, Location::RecycleBin | Location::ThisPc | Location::Archive { .. })
+        && !app.tabs[ti].entries[idx as usize].is_virtual()
+    {
         if !app.tabs[ti].is_selected(idx) {
             app.tabs[ti].select_only(idx);
         }
-        let paths = app.tabs[ti].selected_paths();
-        egui::DragAndDrop::set_payload(ui.ctx(), DragPayload { paths });
+        let payload = DragPayload { paths: app.tabs[ti].selected_paths() };
+        if !payload.paths.is_empty() {
+            app.drag_out_pending = Some(payload.clone());
+            egui::DragAndDrop::set_payload(ui.ctx(), payload);
+        }
     }
     // Drop target: folders receive into themselves, files into the current folder.
     if let Some(payload) = resp.dnd_release_payload::<DragPayload>() {
+        app.drag_candidate = None;
+        app.drag_out_pending = None;
         let dest = if is_dir {
             Some(path.clone())
         } else {
@@ -582,6 +637,59 @@ mod interaction_tests {
             now
         ));
     }
+
+    #[test]
+    fn right_click_keeps_the_previously_highlighted_rename_range() {
+        let name = "résumé.txt";
+        let highlighted = Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(1),
+            egui::text::CCursor::new(6),
+        ));
+        assert_eq!(
+            super::selected_char_bounds(
+                name,
+                super::context_menu_cursor_range(name, None, highlighted),
+            ),
+            Some((1, 6)),
+        );
+        assert_eq!(
+            super::context_menu_selection(name, None, Some((1, 6))),
+            Some((1, 6)),
+            "a popup frame must retain the saved selection when egui temporarily reports no range",
+        );
+        assert_eq!(
+            super::context_menu_selection(name, None, Some((1, name.chars().count() + 1))),
+            None,
+            "stale ranges outside the current text must not enable Cut/Copy",
+        );
+
+        let current = Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(2),
+            egui::text::CCursor::new(5),
+        ));
+        assert_eq!(
+            super::selected_char_bounds(
+                name,
+                super::context_menu_cursor_range(name, current, highlighted),
+            ),
+            Some((2, 5)),
+        );
+    }
+
+    #[test]
+    fn rename_selection_uses_character_ranges_and_utf8_byte_offsets() {
+        let name = "résumé.txt";
+        assert_eq!(super::char_to_byte_index(name, 0), 0);
+        assert_eq!(super::char_to_byte_index(name, 2), 3);
+        assert_eq!(super::char_to_byte_index(name, name.chars().count()), name.len());
+
+        let range = egui::text::CCursorRange::two(
+            egui::text::CCursor::new(1),
+            egui::text::CCursor::new(6),
+        );
+        assert_eq!(super::selected_char_bounds(name, Some(range)), Some((1, 6)));
+        assert_eq!(super::selected_char_bounds(name, None), None);
+    }
 }
 
 /// Background: click to deselect, marquee selection, context menu, drops.
@@ -589,24 +697,28 @@ fn background(app: &mut App, ui: &Ui, bg: &Response, geo: &Geo, n: usize) {
     let ti = app.active;
     let origin = geo.origin();
     let mods = ui.input(|i| i.modifiers);
-    if bg.clicked() || bg.secondary_clicked() {
-        if app.tabs[ti].rename.is_some() {
-            app.cmds.push(Cmd::CommitRename);
-        }
+    let rename_active = app.tabs[ti].rename.is_some();
+    if !rename_active && (bg.clicked() || bg.secondary_clicked()) {
+        app.text_input_focused = false;
+        ui.ctx().memory_mut(|memory| {
+            if let Some(focused) = memory.focused() {
+                memory.surrender_focus(focused);
+            }
+        });
         if !mods.command {
             app.tabs[ti].clear_selection();
             app.update_preview();
         }
         app.kb_focus_visible = false;
     }
-    if bg.drag_started_by(egui::PointerButton::Primary) {
+    if !rename_active && bg.drag_started_by(egui::PointerButton::Primary) {
         if let Some(pp) = bg.interact_pointer_pos() {
             let start = (pp - origin).to_pos2();
             let base = if mods.command || mods.shift { Some(app.tabs[ti].sel.clone()) } else { None };
             app.tabs[ti].marquee = Some(Marquee { start, cur: start, base });
         }
     }
-    if bg.dragged() {
+    if !rename_active && bg.dragged() {
         if let (Some(pp), Some(_)) = (ui.ctx().pointer_latest_pos(), app.tabs[ti].marquee.as_ref()) {
             let cur = (pp - origin).to_pos2();
             let t = &mut app.tabs[ti];
@@ -643,21 +755,25 @@ fn background(app: &mut App, ui: &Ui, bg: &Response, geo: &Geo, n: usize) {
             }
         }
     }
-    if bg.drag_stopped() {
+    if !rename_active && bg.drag_stopped() {
         app.tabs[ti].marquee = None;
         app.update_preview();
     }
-    if let Some(payload) = bg.dnd_release_payload::<DragPayload>() {
-        if let Some(dest) = app.tabs[ti].loc.target_dir().map(Path::to_path_buf) {
-            let copy = should_copy_on_drop(&payload.paths, &dest, mods);
-            app.cmds.push(Cmd::Drop {
-                paths: payload.paths.clone(),
-                dest,
-                copy,
-            });
+    if !rename_active {
+        if let Some(payload) = bg.dnd_release_payload::<DragPayload>() {
+            app.drag_candidate = None;
+            app.drag_out_pending = None;
+            if let Some(dest) = app.tabs[ti].loc.target_dir().map(Path::to_path_buf) {
+                let copy = should_copy_on_drop(&payload.paths, &dest, mods);
+                app.cmds.push(Cmd::Drop {
+                    paths: payload.paths.clone(),
+                    dest,
+                    copy,
+                });
+            }
         }
+        bg.context_menu(|ui| menus::background_menu(app, ui));
     }
-    bg.context_menu(|ui| menus::background_menu(app, ui));
 }
 
 /// Selection rectangle, painted after the items so it stays on top of them.
@@ -670,12 +786,74 @@ fn paint_marquee(app: &App, ui: &Ui, origin: Pos2) {
     }
 }
 
+fn char_to_byte_index(text: &str, char_index: usize) -> usize {
+    text.char_indices()
+        .nth(char_index)
+        .map_or(text.len(), |(byte_index, _)| byte_index)
+}
+
+fn selected_char_bounds(text: &str, range: Option<CCursorRange>) -> Option<(usize, usize)> {
+    let range = range?;
+    // egui 0.36 stores cursor positions as CharIndex. Convert explicitly
+    // before doing usize bounds checks and byte-offset calculations.
+    let a: usize = range.primary.index.into();
+    let b: usize = range.secondary.index.into();
+    let a = a.min(text.chars().count());
+    let b = b.min(text.chars().count());
+    let (start, end) = if a <= b { (a, b) } else { (b, a) };
+    (start < end).then_some((start, end))
+}
+
+fn context_menu_cursor_range(
+    text: &str,
+    current: Option<CCursorRange>,
+    previous: Option<CCursorRange>,
+) -> Option<CCursorRange> {
+    if selected_char_bounds(text, current).is_some() {
+        current
+    } else if selected_char_bounds(text, previous).is_some() {
+        previous
+    } else {
+        current
+    }
+}
+
+fn valid_saved_selection(text: &str, selection: Option<(usize, usize)>) -> Option<(usize, usize)> {
+    let (start, end) = selection?;
+    (start < end && end <= text.chars().count()).then_some((start, end))
+}
+
+fn cursor_range_from_bounds(bounds: (usize, usize)) -> CCursorRange {
+    CCursorRange::two(CCursor::new(bounds.0), CCursor::new(bounds.1))
+}
+
+/// A right-click or an open context menu may temporarily make egui report a
+/// collapsed caret. Prefer the stored selection in those frames; ordinary
+/// editor clicks and caret-navigation events deliberately clear the snapshot.
+fn context_menu_selection(
+    text: &str,
+    current: Option<CCursorRange>,
+    saved: Option<(usize, usize)>,
+) -> Option<(usize, usize)> {
+    selected_char_bounds(text, current).or_else(|| valid_saved_selection(text, saved))
+}
+
 fn rename_editor(app: &mut App, ui: &mut Ui, rect: Rect, multiline: bool) {
     let ti = app.active;
     let p = app.pal;
     let id = Id::new(("rename", app.tabs[ti].id));
-    let Some(r) = app.tabs[ti].rename.as_mut() else { return };
-    let mut text = r.text.clone();
+    let Some(rename) = app.tabs[ti].rename.as_mut() else { return };
+    let mut text = rename.text.clone();
+    let original_text = text.clone();
+    // Keep the range outside egui's transient focus state. Opening a popup
+    // transfers pointer focus away from TextEdit and can otherwise erase the
+    // selection before the popup evaluates Cut/Copy availability.
+    let mut saved_selection = valid_saved_selection(&text, rename.selection);
+    let previous_cursor_range = TextEdit::load_state(ui.ctx(), id)
+        .and_then(|state| state.cursor.char_range());
+    if saved_selection.is_none() {
+        saved_selection = selected_char_bounds(&text, previous_cursor_range);
+    }
     ui.painter().rect_filled(rect, widgets::ui_radius(4), p.surface_lowest);
     let edit = if multiline {
         TextEdit::multiline(&mut text).desired_rows(2).horizontal_align(egui::Align::Center).vertical_align(egui::Align::Min)
@@ -690,26 +868,155 @@ fn rename_editor(app: &mut App, ui: &mut Ui, rect: Rect, multiline: bool) {
             .desired_width(rect.width()),
     );
     ui.painter().rect_stroke(rect, widgets::ui_radius(4), Stroke::new(1.5, p.primary), StrokeKind::Outside);
-    let r = app.tabs[ti].rename.as_mut().unwrap();
-    if r.init {
-        r.init = false;
+    if resp.has_focus() { app.text_input_focused = true; }
+    if rename.init {
+        rename.init = false;
         resp.request_focus();
-        let is_dir = r.path.is_dir();
+        let is_dir = rename.path.is_dir();
         let stem = if is_dir { text.chars().count() } else { util::split_ext(&text).0.chars().count() };
         let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(stem))));
+        let initial = (0, stem);
+        saved_selection = valid_saved_selection(&text, Some(initial));
+        state.cursor.set_char_range(Some(cursor_range_from_bounds(initial)));
         state.store(ui.ctx(), id);
     }
+
+    // Attach the editor menu to the TextEdit response. The saved selection is
+    // authoritative if a secondary click or popup has temporarily collapsed
+    // egui's live cursor range.
+    let mut cursor_range = TextEdit::load_state(ui.ctx(), id)
+        .and_then(|state| state.cursor.char_range());
+    let secondary_clicked = resp.secondary_clicked();
+    let caret_navigation = ui.input(|input| {
+        [
+            egui::Key::ArrowLeft,
+            egui::Key::ArrowRight,
+            egui::Key::ArrowUp,
+            egui::Key::ArrowDown,
+            egui::Key::Home,
+            egui::Key::End,
+            egui::Key::Backspace,
+            egui::Key::Delete,
+        ]
+        .into_iter()
+        .any(|key| input.key_pressed(key))
+    });
+    let current_selection = selected_char_bounds(&text, cursor_range);
+    if let Some(bounds) = current_selection {
+        saved_selection = Some(bounds);
+    } else if secondary_clicked {
+        if let Some(bounds) = valid_saved_selection(&text, saved_selection)
+            .or_else(|| selected_char_bounds(&text, previous_cursor_range))
+        {
+            saved_selection = Some(bounds);
+            cursor_range = Some(cursor_range_from_bounds(bounds));
+        }
+    } else if text != original_text || resp.clicked() {
+        saved_selection = None;
+    }
+    if secondary_clicked {
+        resp.request_focus();
+        app.text_input_focused = true;
+    }
+
+    let mut rename_menu_visible = false;
+    let mut restore_editor_focus = false;
+    let menu_selection = context_menu_selection(&text, cursor_range, saved_selection);
+    resp.context_menu(|menu| {
+        rename_menu_visible = true;
+        widgets::menu_frame(menu, 210.0);
+        let selection = menu_selection;
+        let has_selection = selection.is_some();
+        if widgets::menu_item(menu, None, t("Cut"), Some("Ctrl+X"), has_selection).clicked() {
+            if let Some((start, end)) = selection {
+                let from = char_to_byte_index(&text, start);
+                let to = char_to_byte_index(&text, end);
+                let removed = text[from..to].to_owned();
+                menu.ctx().copy_text(removed);
+                text.replace_range(from..to, "");
+                cursor_range = Some(CCursorRange::two(CCursor::new(start), CCursor::new(start)));
+                saved_selection = None;
+            }
+            restore_editor_focus = true;
+            menu.close();
+        }
+        if widgets::menu_item(menu, None, t("Copy"), Some("Ctrl+C"), has_selection).clicked() {
+            if let Some((start, end)) = selection {
+                let from = char_to_byte_index(&text, start);
+                let to = char_to_byte_index(&text, end);
+                menu.ctx().copy_text(text[from..to].to_owned());
+            }
+            restore_editor_focus = true;
+            menu.close();
+        }
+        let clipboard_text = arboard::Clipboard::new()
+            .ok()
+            .and_then(|mut clipboard| clipboard.get_text().ok());
+        let paste_enabled = clipboard_text.is_some();
+        if widgets::menu_item(menu, None, t("Paste"), Some("Ctrl+V"), paste_enabled).clicked() {
+            if let Some(paste) = clipboard_text {
+                let selection = menu_selection.or_else(|| selected_char_bounds(&text, cursor_range));
+                let (start, end) = selection.unwrap_or_else(|| {
+                    let cursor = cursor_range.map_or(text.chars().count(), |range| {
+                        let cursor: usize = range.primary.index.into();
+                        cursor
+                    });
+                    (cursor.min(text.chars().count()), cursor.min(text.chars().count()))
+                });
+                let from = char_to_byte_index(&text, start);
+                let to = char_to_byte_index(&text, end);
+                let paste = paste.replace("\r\n", "\n").replace('\n', "");
+                text.replace_range(from..to, &paste);
+                let cursor = start + paste.chars().count();
+                cursor_range = Some(CCursorRange::two(CCursor::new(cursor), CCursor::new(cursor)));
+                saved_selection = None;
+            }
+            restore_editor_focus = true;
+            menu.close();
+        }
+        menu.separator();
+        if widgets::menu_item(menu, None, t("Select all"), Some("Ctrl+A"), !text.is_empty()).clicked() {
+            let end = text.chars().count();
+            cursor_range = Some(cursor_range_from_bounds((0, end)));
+            saved_selection = valid_saved_selection(&text, Some((0, end)));
+            restore_editor_focus = true;
+            menu.close();
+        }
+    });
+    if !rename_menu_visible && resp.has_focus() && caret_navigation {
+        saved_selection = None;
+    }
+    if restore_editor_focus {
+        resp.request_focus();
+        app.text_input_focused = true;
+    }
+    // The popup can take several frames to render. Re-apply the saved range
+    // while it is open, and after Copy, so the selected characters remain
+    // visibly highlighted rather than merely enabling the menu command.
+    if secondary_clicked || rename_menu_visible || restore_editor_focus {
+        if let Some(bounds) = valid_saved_selection(&text, saved_selection) {
+            cursor_range = Some(cursor_range_from_bounds(bounds));
+        }
+    }
+    if let Some(range) = cursor_range {
+        let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        state.cursor.set_char_range(Some(range));
+        state.store(ui.ctx(), id);
+    }
+
     // Enter commits even in multi-line mode.
     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
     if multiline && enter {
         text = text.replace('\n', "");
     }
-    r.text = text.replace('\n', "");
+    if let Some(rename) = app.tabs[ti].rename.as_mut() {
+        rename.text = text.replace('\n', "");
+        rename.selection = valid_saved_selection(&rename.text, saved_selection);
+    }
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if escape {
         app.tabs[ti].rename = None;
-    } else if resp.lost_focus() || (multiline && enter) {
+    } else if (resp.lost_focus() && !rename_menu_visible) || (multiline && enter) {
         app.cmds.push(Cmd::CommitRename);
     }
 }

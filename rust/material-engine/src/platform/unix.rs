@@ -1,5 +1,11 @@
+/// No Windows Personalize registry setting exists on non-Windows platforms.
+pub fn system_dark_theme() -> Option<bool> { None }
+
 /// Non-Windows platforms do not have Windows 11 corner semantics.
 pub fn is_windows_11_or_later() -> bool { false }
+
+/// DWM redirection bitmap alpha is a Windows-only capability.
+pub fn supports_redirection_bitmap_alpha() -> bool { false }
 
 use crate::model::{DriveInfo, DriveKind, ATTR_HIDDEN, ATTR_READONLY};
 use std::fs::Metadata;
@@ -33,6 +39,11 @@ pub fn native_type_name(_ext: &str) -> Option<String> {
 
 pub fn open_path(path: &Path) -> Result<(), String> {
     open::that_detached(path).map_err(|e| e.to_string())
+}
+
+/// Non-Windows fallback; the WinRAR option is exposed only on Windows.
+pub fn open_with_winrar(path: &Path) -> Result<(), String> {
+    open_path(path)
 }
 
 pub fn open_with(path: &Path) -> Result<(), String> {
@@ -74,6 +85,14 @@ pub fn set_clipboard_files(_paths: &[PathBuf], _cut: bool) -> bool {
 }
 
 pub fn clipboard_has_files() -> bool {
+    false
+}
+
+pub fn clipboard_sequence_number() -> Option<u32> {
+    None
+}
+
+pub fn native_file_paste_shortcut_pressed(_has_file_clipboard: bool) -> bool {
     false
 }
 
@@ -148,6 +167,14 @@ pub fn list_drives() -> Vec<DriveInfo> {
         });
     }
     out
+}
+
+pub fn list_portable_devices() -> Vec<crate::model::PortableDeviceInfo> {
+    Vec::new()
+}
+
+pub fn open_portable_device(_device: &crate::model::PortableDeviceInfo) -> Result<(), String> {
+    Err(crate::i18n::t("Only available on Windows").to_string())
 }
 
 fn statvfs(path: &str) -> Option<(u64, u64)> {
@@ -267,6 +294,19 @@ pub fn has_native_drag() -> bool {
     false
 }
 
+/// Native OLE drag-out is unavailable on non-Windows targets.
+pub fn primary_button_down() -> bool {
+    false
+}
+
+pub fn cursor_distance_from_client(_start: egui::Pos2, _pixels_per_point: f32) -> Option<f32> {
+    None
+}
+
+pub fn should_start_native_drag() -> bool {
+    false
+}
+
 pub fn start_native_drag(_paths: &[PathBuf]) -> bool {
     false
 }
@@ -324,15 +364,14 @@ pub fn forward_to_explorer(_args: &[std::ffi::OsString]) -> bool {
 }
 
 
-pub fn apply_window_appearance(
-    _material: crate::settings::MaterialMode,
-    _corners: crate::settings::CornerStyle,
+pub fn apply_window_effect(
+    _effect: crate::settings::WindowEffectSettings,
     _dark: bool,
+    _corners: crate::settings::CornerStyle,
+    _maximized: bool,
 ) {}
 
-pub fn send_to_bluetooth(_paths: &[PathBuf]) -> Result<(), String> {
-    Err("Bluetooth file transfer is only available on Windows".into())
-}
+pub fn custom_titlebar_ready() -> bool { true }
 
 pub fn create_desktop_shortcuts(_paths: &[PathBuf]) -> Result<usize, String> {
     Err("Desktop shortcuts are only available on Windows".into())

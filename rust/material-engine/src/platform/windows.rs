@@ -1,14 +1,14 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crate::model::{DriveInfo, DriveKind, ATTR_HIDDEN, ATTR_OFFLINE, ATTR_READONLY, ATTR_SYSTEM};
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::fs::Metadata;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
-use windows::core::{s, HSTRING, PCWSTR};
+use windows::core::{s, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BI_RGB, BITMAP, BITMAPINFO,
@@ -20,8 +20,8 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-    RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::CF_HDROP;
@@ -38,21 +38,99 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-/// Detect Windows 11+ from the installed build number (22000 and later).
-/// `CornerStyle::Default` uses the native OS shape: rounded on Windows 11+,
-/// square on Windows 10 and older.
-pub fn is_windows_11_or_later() -> bool {
-    static IS_WINDOWS_11_PLUS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *IS_WINDOWS_11_PLUS.get_or_init(|| {
+/// Eframe creates this window without decorations and MyExplorer paints its
+/// own caption controls. Reassert the borderless style after DWM backdrop,
+/// transparency and window-state changes; Windows can restore native caption
+/// and system-menu flags, producing a second minimize/maximize/close group.
+fn enforce_custom_titlebar(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
+        WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+        SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_NOACTIVATE,
+    };
+    // Keep minimize/system-menu styles so taskbar activation can restore the
+    // HWND, but remove the caption so only MyExplorer's client-drawn controls
+    // are visible. Force a normal taskbar app button, not a tool window.
+    unsafe {
+        let current = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let updated = current & !(WS_CAPTION.0 as isize);
+        if current != updated {
+            let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, updated);
+        }
+        let exstyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let taskbar_style = (exstyle | WS_EX_APPWINDOW.0 as isize) & !(WS_EX_TOOLWINDOW.0 as isize);
+        if exstyle != taskbar_style {
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, taskbar_style);
+        }
+        // Force a non-client recalculation even when styles are already clear.
+        // winit/DWM can cache caption-button geometry across effect and
+        // maximize/restore transitions; FRAMECHANGED clears that cache.
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0, 0, 0, 0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        let actual = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let actual_exstyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if actual & (WS_CAPTION.0 as isize) != 0
+            || actual_exstyle & WS_EX_APPWINDOW.0 as isize == 0
+            || actual_exstyle & WS_EX_TOOLWINDOW.0 as isize != 0
+        {
+            crate::startup::log("custom titlebar/taskbar style verification failed");
+        }
+    }
+}
+
+#[repr(C)]
+struct RtlOsVersionInfoW {
+    size: u32,
+    major: u32,
+    minor: u32,
+    build: u32,
+    platform: u32,
+    service_pack: [u16; 128],
+}
+
+/// Read the real kernel build number. GetVersionEx and manifest-dependent
+/// version APIs can lie to unpackaged desktop processes, so use RtlGetVersion
+/// from ntdll and keep a registry fallback for restricted environments.
+pub fn windows_build_number() -> u32 {
+    static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *BUILD.get_or_init(|| unsafe {
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        let dll = HSTRING::from("ntdll.dll");
+        if let Ok(module) = GetModuleHandleW(PCWSTR(dll.as_ptr())) {
+            if let Some(proc) = GetProcAddress(module, s!("RtlGetVersion")) {
+                type RtlGetVersionFn = unsafe extern "system" fn(*mut RtlOsVersionInfoW) -> i32;
+                let get_version: RtlGetVersionFn = std::mem::transmute(proc);
+                let mut info = RtlOsVersionInfoW {
+                    size: std::mem::size_of::<RtlOsVersionInfoW>() as u32,
+                    major: 0,
+                    minor: 0,
+                    build: 0,
+                    platform: 0,
+                    service_pack: [0; 128],
+                };
+                if get_version(&mut info) == 0 && info.build > 0 {
+                    return info.build;
+                }
+            }
+        }
         use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
         reg_get_sz(
             HKEY_LOCAL_MACHINE,
             r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
             Some("CurrentBuildNumber"),
         )
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .is_some_and(|build| build >= 22_000)
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .unwrap_or(0)
     })
+}
+
+/// `CornerStyle::Default` follows native Windows 11 corner availability.
+pub fn is_windows_11_or_later() -> bool {
+    windows_build_number() >= 22_000
 }
 
 pub fn system_locale() -> String {
@@ -153,6 +231,81 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     shell_execute(path, None, None)
 }
 
+fn winrar_executable() -> Option<PathBuf> {
+    static WINRAR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(path) = WINRAR.get() {
+        if path.is_file() {
+            return Some(path.clone());
+        }
+    }
+
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+
+    // App Paths is the canonical Windows executable-registration location.
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for key in [
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\WinRAR.exe",
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\WinRAR.exe",
+            r"SOFTWARE\WinRAR",
+            r"SOFTWARE\WOW6432Node\WinRAR",
+        ] {
+            for value_name in [None, Some("exe")] {
+                if let Some(value) = reg_get_sz(root, key, value_name) {
+                    let candidate = PathBuf::from(value.trim().trim_matches('"'));
+                    if candidate.is_file() {
+                        let _ = WINRAR.set(candidate.clone());
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+
+    // Standard per-machine and per-user installation locations.
+    for variable in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(base) = std::env::var_os(variable) {
+            let candidate = PathBuf::from(base).join("WinRAR").join("WinRAR.exe");
+            if candidate.is_file() {
+                let _ = WINRAR.set(candidate.clone());
+                return Some(candidate);
+            }
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let candidate = PathBuf::from(local).join("Programs").join("WinRAR").join("WinRAR.exe");
+        if candidate.is_file() {
+            let _ = WINRAR.set(candidate.clone());
+            return Some(candidate);
+        }
+    }
+
+    // Portable or custom installations can still be found through PATH.
+    if let Some(path) = std::env::var_os("PATH") {
+        for directory in std::env::split_paths(&path) {
+            let candidate = directory.join("WinRAR.exe");
+            if candidate.is_file() {
+                let _ = WINRAR.set(candidate.clone());
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Open an archive in the installed WinRAR GUI without changing file
+/// associations or requiring WinRAR to become the system-wide default.
+pub fn open_with_winrar(path: &Path) -> Result<(), String> {
+    let executable = winrar_executable().ok_or_else(|| {
+        "WinRAR was not found. Install WinRAR or disable 'Open archive files with WinRAR' in Options > View.".to_string()
+    })?;
+    std::process::Command::new(&executable)
+        .arg(path)
+        .current_dir(path.parent().unwrap_or_else(|| Path::new(".")))
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Could not start WinRAR ({}): {error}", executable.display()))
+}
+
 pub fn open_with(path: &Path) -> Result<(), String> {
     unsafe {
         let file = HSTRING::from(path.as_os_str());
@@ -161,9 +314,13 @@ pub fn open_with(path: &Path) -> Result<(), String> {
             pcszClass: PCWSTR::null(),
             oaifInFlags: OAIF_EXEC | OAIF_ALLOW_REGISTRATION,
         };
-        match SHOpenWithDialog(None::<HWND>, &info) {
+        let raw = MAIN_HWND.load(Ordering::Relaxed);
+        let owner = (raw != 0).then_some(HWND(raw as *mut core::ffi::c_void));
+        match SHOpenWithDialog(owner, &info) {
             Ok(()) => Ok(()),
-            Err(error) if matches!(error.code().0 as u32, 0x8007_04C7 | 0x8000_4004) => Ok(()),
+            // ERROR_CANCELLED, E_ABORT and RPC_E_CALL_CANCELED are ordinary
+            // user-dismissal paths, not application errors to show in a modal.
+            Err(error) if matches!(error.code().0 as u32, 0x8007_04C7 | 0x8000_4004 | 0x8001_0002) => Ok(()),
             Err(error) => Err(error.message().to_string()),
         }
     }
@@ -214,13 +371,59 @@ pub fn spawn_new_window(path: Option<&Path>) {
 // ---------------------------------------------------------------------------
 // Clipboard (CF_HDROP + "Preferred DropEffect"), interoperable with Explorer.
 
+static FILE_PASTE_CHORD_HELD: AtomicBool = AtomicBool::new(false);
+
+/// Detect a Ctrl+V edge from Win32 when the window is foreground. Eframe's
+/// event stream remains the primary path; this covers Windows/egui backends
+/// that translate the chord to a system Paste event or omit the keydown.
+pub fn native_file_paste_shortcut_pressed(has_file_clipboard: bool) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let raw = MAIN_HWND.load(Ordering::Relaxed);
+    if raw == 0 {
+        FILE_PASTE_CHORD_HELD.store(false, Ordering::Relaxed);
+        return false;
+    }
+    let hwnd = HWND(raw as *mut core::ffi::c_void);
+    let foreground = unsafe { GetForegroundWindow() == hwnd };
+    let down = if foreground {
+        unsafe {
+            let ctrl = GetAsyncKeyState(0x11) < 0
+                || GetAsyncKeyState(0xA2) < 0
+                || GetAsyncKeyState(0xA3) < 0;
+            let alt = GetAsyncKeyState(0x12) < 0;
+            let shift = GetAsyncKeyState(0x10) < 0;
+            let v = GetAsyncKeyState(0x56) < 0;
+            ctrl && v && !alt && !shift
+        }
+    } else {
+        false
+    };
+    let was_down = FILE_PASTE_CHORD_HELD.swap(down, Ordering::Relaxed);
+    has_file_clipboard && down && !was_down
+}
+
 fn open_clipboard_retry() -> bool {
-    for _ in 0..10 {
-        if unsafe { OpenClipboard(None::<HWND>) }.is_ok() {
+    // OpenClipboard(NULL) is valid for reads, but it is not valid for our
+    // EmptyClipboard + SetClipboardData write sequence: Windows assigns a NULL
+    // clipboard owner and SetClipboardData then fails. Always associate writes
+    // and reads with MyExplorer's actual top-level HWND.
+    let raw = MAIN_HWND.load(Ordering::Relaxed);
+    if raw == 0 {
+        crate::startup::log("clipboard open refused: MyExplorer HWND is not initialized");
+        return false;
+    }
+    let owner = HWND(raw as *mut core::ffi::c_void);
+    // Windows Explorer and other clipboard providers can hold the clipboard
+    // briefly while publishing delayed-rendered CF_HDROP data. A 100 ms window
+    // was too short for some real-world Shell clipboard hand-offs.
+    for _ in 0..30 {
+        if unsafe { OpenClipboard(Some(owner)) }.is_ok() {
             return true;
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    crate::startup::log("clipboard open failed after 30 retries (600 ms)");
     false
 }
 
@@ -234,7 +437,7 @@ pub fn set_clipboard_files(paths: &[PathBuf], cut: bool) -> bool {
             let _ = CloseClipboard();
             return ok;
         }
-        let ok = (|| -> windows::core::Result<()> {
+        let result = (|| -> windows::core::Result<()> {
             EmptyClipboard()?;
             let mut list: Vec<u16> = Vec::new();
             for p in paths {
@@ -274,10 +477,18 @@ pub fn set_clipboard_files(paths: &[PathBuf], cut: bool) -> bool {
                 SetClipboardData(fmt, Some(HANDLE(h2.0)))?;
             }
             Ok(())
-        })()
-        .is_ok();
+        })();
         let _ = CloseClipboard();
-        ok
+        match result {
+            Ok(()) => {
+                crate::startup::log(format!("CF_HDROP clipboard write succeeded: {} path(s), cut={cut}", paths.len()));
+                true
+            }
+            Err(error) => {
+                crate::startup::log(format!("CF_HDROP clipboard write failed: {error}"));
+                false
+            }
+        }
     }
 }
 
@@ -285,15 +496,36 @@ pub fn clipboard_has_files() -> bool {
     unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() }
 }
 
+/// Stable sequence number for detecting external clipboard replacements.
+pub fn clipboard_sequence_number() -> Option<u32> {
+    let sequence = unsafe { GetClipboardSequenceNumber() };
+    (sequence != 0).then_some(sequence)
+}
+
 pub fn get_clipboard_files() -> Option<(Vec<PathBuf>, bool)> {
     unsafe {
-        if !clipboard_has_files() || !open_clipboard_retry() {
+        if !clipboard_has_files() {
+            crate::startup::log("CF_HDROP read skipped: clipboard format is not available");
+            return None;
+        }
+        if !open_clipboard_retry() {
+            crate::startup::log("CF_HDROP read failed: could not open the Windows clipboard");
             return None;
         }
         let result = (|| {
-            let h = GetClipboardData(CF_HDROP.0 as u32).ok()?;
+            let h = match GetClipboardData(CF_HDROP.0 as u32) {
+                Ok(handle) => handle,
+                Err(error) => {
+                    crate::startup::log(format!("CF_HDROP GetClipboardData failed: {error}"));
+                    return None;
+                }
+            };
             let hdrop = HDROP(h.0);
             let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, None);
+            if count == 0 {
+                crate::startup::log("CF_HDROP contains zero file paths");
+                return None;
+            }
             let mut files = Vec::with_capacity(count as usize);
             for i in 0..count {
                 let len = DragQueryFileW(hdrop, i, None) as usize;
@@ -314,6 +546,11 @@ pub fn get_clipboard_files() -> Option<(Vec<PathBuf>, bool)> {
             Some((files, cut))
         })();
         let _ = CloseClipboard();
+        if let Some((paths, cut)) = &result {
+            crate::startup::log(format!("CF_HDROP read succeeded: {} path(s), cut={cut}", paths.len()));
+        } else {
+            crate::startup::log("CF_HDROP read returned no usable filesystem paths");
+        }
         result
     }
 }
@@ -322,16 +559,33 @@ pub fn get_clipboard_files() -> Option<(Vec<PathBuf>, bool)> {
 // Shell thumbnails / icons (same source as Explorer: the Windows thumbnail cache)
 
 thread_local! {
-    static COM_INIT: Cell<bool> = const { Cell::new(false) };
+    static COM_INIT: RefCell<ComThreadState> = const {
+        RefCell::new(ComThreadState { attempted: false, initialized: false })
+    };
+}
+
+struct ComThreadState {
+    attempted: bool,
+    initialized: bool,
+}
+
+impl Drop for ComThreadState {
+    fn drop(&mut self) {
+        if self.initialized {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
 }
 
 pub fn init_com_for_thread() {
     COM_INIT.with(|c| {
-        if !c.get() {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let mut state = c.borrow_mut();
+        if !state.attempted {
+            state.attempted = true;
+            match unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) } {
+                Ok(()) => state.initialized = true,
+                Err(error) => crate::startup::log(format!("COM apartment initialization failed: {error}")),
             }
-            c.set(true);
         }
     });
 }
@@ -503,6 +757,104 @@ pub fn list_drives() -> Vec<DriveInfo> {
     out
 }
 
+/// Enumerate non-filesystem children of This PC, including MTP phones.
+pub fn list_portable_devices() -> Vec<crate::model::PortableDeviceInfo> {
+    use windows::Win32::UI::Shell::{
+        BHID_EnumItems, FOLDERID_ComputerFolder, IEnumShellItems, IShellItem,
+        KF_FLAG_DEFAULT, SHGetKnownFolderItem, SIGDN_DESKTOPABSOLUTEPARSING,
+        SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY,
+    };
+
+    init_com_for_thread();
+    unsafe {
+        let computer: IShellItem = match SHGetKnownFolderItem(
+            &FOLDERID_ComputerFolder,
+            KF_FLAG_DEFAULT,
+            None,
+        ) {
+            Ok(item) => item,
+            Err(error) => {
+                crate::startup::log(format!("could not enumerate This PC shell items: {error}"));
+                return Vec::new();
+            }
+        };
+        let items: IEnumShellItems = match computer.BindToHandler(None, &BHID_EnumItems) {
+            Ok(items) => items,
+            Err(error) => {
+                crate::startup::log(format!("could not enumerate This PC devices: {error}"));
+                return Vec::new();
+            }
+        };
+        let mut devices = Vec::new();
+        loop {
+            let mut item: [Option<IShellItem>; 1] = [None];
+            let mut fetched = 0;
+            if items.Next(&mut item, Some(&mut fetched)).is_err() || fetched == 0 {
+                break;
+            }
+            let Some(item) = item[0].take() else { continue };
+            if let Ok(filesystem_path) = item.GetDisplayName(SIGDN_FILESYSPATH) {
+                windows::Win32::System::Com::CoTaskMemFree(Some(
+                    filesystem_path.0 as *const core::ffi::c_void,
+                ));
+                continue;
+            }
+            let Ok(display_name) = item.GetDisplayName(SIGDN_NORMALDISPLAY) else {
+                continue;
+            };
+            let name = display_name.to_string().unwrap_or_default();
+            windows::Win32::System::Com::CoTaskMemFree(Some(
+                display_name.0 as *const core::ffi::c_void,
+            ));
+            let Ok(parsing_name_ptr) = item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) else {
+                continue;
+            };
+            let parsing_name = parsing_name_ptr.to_string().unwrap_or_default();
+            windows::Win32::System::Com::CoTaskMemFree(Some(
+                parsing_name_ptr.0 as *const core::ffi::c_void,
+            ));
+            if !name.is_empty() && !parsing_name.is_empty() {
+                devices.push(crate::model::PortableDeviceInfo { name, parsing_name });
+            }
+        }
+        devices
+    }
+}
+
+pub fn open_portable_device(device: &crate::model::PortableDeviceInfo) -> Result<(), String> {
+    std::process::Command::new("explorer.exe")
+        .arg(&device.parsing_name)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Could not open {} in Windows Explorer: {error}", device.name))
+}
+
+/// Read the user's AppsUseLightTheme preference before the first eframe
+/// viewport exists. egui's system_theme() may be unavailable during App::new,
+/// which otherwise paints a light default theme and flips on the first frame.
+pub fn system_dark_theme() -> Option<bool> {
+    static THEME: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *THEME.get_or_init(|| unsafe {
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+        let mut value: u32 = 1;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let status = RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            windows::core::w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut value as *mut u32 as *mut core::ffi::c_void),
+            Some(&mut size),
+        );
+        if status.is_ok() {
+            Some(value == 0)
+        } else {
+            None
+        }
+    })
+}
+
 /// Windows accent color (DWM), if available.
 pub fn accent_color() -> Option<[u8; 3]> {
     use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
@@ -575,129 +927,346 @@ pub fn semibold_font_candidates(choice: crate::settings::FontFamilyChoice) -> Ve
 
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 
-pub fn set_main_window(hwnd: isize) {
-    MAIN_HWND.store(hwnd, Ordering::Relaxed);
-    // Borderless window: ask DWM for Windows 11 rounded corners and the
-    // native drop shadow (errors are ignored on older Windows versions).
-    use windows::Win32::Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE,
-        DWMWCP_ROUND,
+/// Correct the native maximize rectangle for a borderless window. Removing
+/// WS_CAPTION also removes the default non-client work-area adjustment, so
+/// Windows otherwise maximizes to rcMonitor and covers the taskbar.
+unsafe extern "system" fn main_window_work_area_subclass(
+    hwnd: HWND,
+    message: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+    _subclass_id: usize,
+    _reference_data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
-    use windows::Win32::UI::Controls::MARGINS;
-    let h = HWND(hwnd as *mut core::ffi::c_void);
-    unsafe {
-        let pref = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(
-            h,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &pref as *const _ as *const core::ffi::c_void,
-            std::mem::size_of_val(&pref) as u32,
-        );
-        let m = MARGINS {
-            cxLeftWidth: 1,
-            cxRightWidth: 1,
-            cyTopHeight: 1,
-            cyBottomHeight: 1,
+    use windows::Win32::UI::WindowsAndMessaging::{MINMAXINFO, WM_GETMINMAXINFO};
+    use windows::Win32::UI::Shell::DefSubclassProc;
+
+    // Let the original window procedure initialize its tracking values first,
+    // then override only the maximized rectangle. Editing before forwarding
+    // would allow the previous procedure to replace our work-area dimensions.
+    let result = DefSubclassProc(hwnd, message, wparam, lparam);
+    if message == WM_GETMINMAXINFO && lparam.0 != 0 {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
         };
-        let _ = DwmExtendFrameIntoClientArea(h, &m);
+        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            let work = info.rcWork;
+            let full = info.rcMonitor;
+            let max_info = &mut *(lparam.0 as *mut MINMAXINFO);
+            max_info.ptMaxPosition = POINT {
+                x: work.left - full.left,
+                y: work.top - full.top,
+            };
+            max_info.ptMaxSize = POINT {
+                x: work.right - work.left,
+                y: work.bottom - work.top,
+            };
+            // This message is fully handled; preserve every other subclass
+            // message through DefSubclassProc above.
+            return windows::Win32::Foundation::LRESULT(0);
+        }
+    }
+
+    result
+}
+
+fn install_main_window_work_area_subclass(hwnd: HWND) {
+    use windows::Win32::UI::Shell::SetWindowSubclass;
+    const SUBCLASS_ID: usize = 0x4D45_5850; // "MEXP"
+    let installed = unsafe { SetWindowSubclass(hwnd, Some(main_window_work_area_subclass), SUBCLASS_ID, 0).as_bool() };
+    if installed {
+        crate::startup::log("borderless maximize work-area subclass installed");
+    } else {
+        crate::startup::log("borderless maximize work-area subclass installation failed");
     }
 }
 
-#[repr(C)]
-struct AccentPolicy {
-    accent_state: i32,
-    accent_flags: u32,
-    gradient_color: u32,
-    animation_id: i32,
-}
-
-#[repr(C)]
-struct WindowCompositionAttributeData {
-    attribute: i32,
-    data: *mut core::ffi::c_void,
-    size: usize,
-}
-
-/// Applies the blur-engine's Solid/Glass/Acrylic modes to MyExplorer's own
-/// window. It intentionally does not register or inject the imported Explorer
-/// COM DLL into the stock Windows shell.
-pub fn apply_window_appearance(
-    material: crate::settings::MaterialMode,
-    corners: crate::settings::CornerStyle,
-    dark: bool,
-) {
-    use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+fn apply_maximized_work_area(hwnd: HWND) {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, IsZoomed, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+    };
+    unsafe {
+        if !IsZoomed(hwnd).as_bool() {
+            return;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return;
+        }
+        let work = info.rcWork;
+        // WM_GETMINMAXINFO normally puts the HWND directly at rcWork. Avoid a
+        // redundant SetWindowPos in that case: it can interrupt DWM's native
+        // maximize animation and cause a one-frame resize/repaint.
+        let mut current = windows::Win32::Foundation::RECT::default();
+        if GetWindowRect(hwnd, &mut current).is_ok()
+            && current.left == work.left
+            && current.top == work.top
+            && current.right == work.right
+            && current.bottom == work.bottom
+        {
+            return;
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            work.left,
+            work.top,
+            work.right - work.left,
+            work.bottom - work.top,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Repair only the native frame geometry after maximize/restore transitions.
+/// The expensive DWM backdrop setup remains cached until the appearance itself
+/// changes. WM_GETMINMAXINFO still owns the taskbar-safe maximized rectangle.
+pub fn sync_window_state(maximized: bool) {
     let raw = MAIN_HWND.load(Ordering::Relaxed);
     if raw == 0 {
         return;
     }
     let hwnd = HWND(raw as *mut core::ffi::c_void);
+    if !custom_titlebar_ready() {
+        enforce_custom_titlebar(hwnd);
+    }
+    if maximized {
+        apply_maximized_work_area(hwnd);
+    }
+}
+
+pub fn set_main_window(hwnd: isize) {
+    MAIN_HWND.store(hwnd, Ordering::Relaxed);
+    // Borderless window: ask DWM for Windows 11 rounded corners and the
+    // native drop shadow (errors are ignored on older Windows versions).
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
+    let h = HWND(hwnd as *mut core::ffi::c_void);
+    enforce_custom_titlebar(h);
+    install_main_window_work_area_subclass(h);
     unsafe {
-        let dark_value: i32 = if dark { 1 } else { 0 };
-        let backdrop_type: i32 = match material {
-            crate::settings::MaterialMode::Solid => 1,
-            crate::settings::MaterialMode::Glass => 2,
-            crate::settings::MaterialMode::Acrylic => 3,
+        // Native corner preferences are supported on Windows 11 and later.
+        if windows_build_number() >= 22_000 {
+            let pref = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                h,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &pref as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&pref) as u32,
+            );
+        }
+    }
+}
+
+/// True when the current MyExplorer HWND has no native caption/system-menu controls.
+pub fn custom_titlebar_ready() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, GWL_STYLE, WS_CAPTION, WS_SYSMENU, WS_MINIMIZEBOX, WS_MAXIMIZEBOX,
+    };
+    let raw = MAIN_HWND.load(Ordering::Relaxed);
+    if raw == 0 {
+        return false;
+    }
+    let hwnd = HWND(raw as *mut core::ffi::c_void);
+    let forbidden = (
+        WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0
+    ) as isize;
+    unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) & forbidden == 0 }
+}
+
+/// Apply the Windows effects offered by flutter_acrylic to MyExplorer's HWND.
+/// This is a native Rust/Win32 adaptation of the plugin's Windows backend:
+/// Disabled=0, Solid=1, Transparent=2, Aero=3, Acrylic=4. The separate
+/// Colors mode uses the same state 1 with a user-selected tint. Mica and
+/// Tabbed are intentionally not supported. Newer Windows 11 builds use the same
+/// Desktop Acrylic DWM path as flutter_acrylic; older builds use AccentPolicy.
+pub fn apply_window_effect(
+    effect: crate::settings::WindowEffectSettings,
+    dark: bool,
+    corners: crate::settings::CornerStyle,
+    maximized: bool,
+) {
+    use windows::Win32::Graphics::Dwm::{
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+        DWMWINDOWATTRIBUTE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+    };
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::Win32::UI::Controls::MARGINS;
+
+    let raw = MAIN_HWND.load(Ordering::Relaxed);
+    if raw == 0 {
+        return;
+    }
+    let hwnd = HWND(raw as *mut core::ffi::c_void);
+    let build = windows_build_number();
+    let mode = effect.mode;
+    let modern_acrylic = mode.uses_modern_dwm_acrylic(build);
+
+    crate::startup::log(format!(
+        "flutter_acrylic effect apply: HWND=0x{raw:X}, mode={mode:?}, dark={dark}, build={build}, maximized={maximized}, modern_acrylic={modern_acrylic}"
+    ));
+
+    // flutter_acrylic encodes GradientColor as AABBGGRR, not ARGB.
+    let solid = effect.solid_color;
+    let neutral_tint = crate::settings::flutter_acrylic_tint(dark);
+    let color = match mode {
+        crate::settings::WindowEffectMode::Disabled => [0, 0, 0, 0],
+        crate::settings::WindowEffectMode::Colors => solid,
+        // The donor plugin passes the theme tint for every native effect.
+        // In particular Solid is ACCENT_ENABLE_GRADIENT (state 1), not the
+        // custom-color picker; Transparent also retains its configured tint.
+        crate::settings::WindowEffectMode::Solid
+        | crate::settings::WindowEffectMode::Transparent
+        | crate::settings::WindowEffectMode::Aero
+        | crate::settings::WindowEffectMode::Acrylic => neutral_tint,
+    };
+    let gradient_color = ((color[3] as u32) << 24)
+        | ((color[2] as u32) << 16)
+        | ((color[1] as u32) << 8)
+        | color[0] as u32;
+
+    #[repr(C)]
+    struct AccentPolicy {
+        accent_state: i32,
+        accent_flags: u32,
+        gradient_color: u32,
+        animation_id: i32,
+    }
+    #[repr(C)]
+    struct WindowCompositionAttributeData {
+        attribute: i32,
+        data: *mut core::ffi::c_void,
+        size: usize,
+    }
+    type SetWindowCompositionAttributeFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> BOOL;
+
+    unsafe {
+        // The Dart plugin first disables any stale AccentPolicy before asking
+        // DWM for Acrylic. Do the same so switching modes cannot stack effects.
+        let mut disabled = AccentPolicy {
+            accent_state: 0,
+            accent_flags: 2,
+            gradient_color: 0,
+            animation_id: 0,
         };
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark_value as *const _ as *const core::ffi::c_void,
-            std::mem::size_of_val(&dark_value) as u32,
-        );
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            &backdrop_type as *const _ as *const core::ffi::c_void,
-            std::mem::size_of_val(&backdrop_type) as u32,
-        );
-        // Apply the native backdrop and corner attributes to the app window;
-        // the foreground HWND may instead be a transient shell popup.
-        if material != crate::settings::MaterialMode::Solid {
-            let (state, alpha, rgb) = match material {
-                crate::settings::MaterialMode::Solid => unreachable!(),
-                crate::settings::MaterialMode::Glass => (
-                    3,
-                    if dark { 120 } else { 200 },
-                    if dark { 0x000000u32 } else { 0xFFFFFFu32 },
-                ),
-                crate::settings::MaterialMode::Acrylic => (
-                    4,
-                    if dark { 120 } else { 200 },
-                    if dark { 0x000000u32 } else { 0xFFFFFFu32 },
-                ),
+        let mut data = WindowCompositionAttributeData {
+            attribute: 19, // WCA_ACCENT_POLICY
+            data: &mut disabled as *mut _ as *mut core::ffi::c_void,
+            size: std::mem::size_of::<AccentPolicy>(),
+        };
+
+        let user32_name = HSTRING::from("user32.dll");
+        let set_composition = GetModuleHandleW(PCWSTR(user32_name.as_ptr()))
+            .ok()
+            .and_then(|module| GetProcAddress(module, s!("SetWindowCompositionAttribute")));
+        let set_composition: Option<SetWindowCompositionAttributeFn> =
+            set_composition.map(|proc| std::mem::transmute(proc));
+
+        // flutter_acrylic uses DWM Desktop Acrylic on later Windows 11 builds
+        // and AccentPolicy state 4 on earlier Windows 10/11 builds.
+        if modern_acrylic {
+            if let Some(set_attr) = set_composition {
+                let cleared = set_attr(hwnd, &mut data).as_bool();
+                crate::startup::log(format!("flutter_acrylic AccentPolicy reset before DWM Acrylic: {cleared}"));
+            }
+            let margins = MARGINS {
+                cxLeftWidth: -1,
+                cxRightWidth: -1,
+                cyTopHeight: -1,
+                cyBottomHeight: -1,
             };
-            let color = (alpha << 24) | ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
-            let mut policy = AccentPolicy {
-                accent_state: state,
-                accent_flags: 2,
-                gradient_color: color,
-                animation_id: 0,
-            };
-            let mut data = WindowCompositionAttributeData {
-                attribute: 19, // WCA_ACCENT_POLICY
-                data: &mut policy as *mut _ as *mut core::ffi::c_void,
-                size: std::mem::size_of::<AccentPolicy>(),
-            };
-            // This API is exported by user32.dll but has no import-library entry.
-            // Resolve it dynamically so MinGW/MSVC linkers do not fail at link time.
-            if let Ok(module) = windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR(
-                HSTRING::from("user32.dll").as_ptr(),
-            )) {
-                if let Some(raw) = windows::Win32::System::LibraryLoader::GetProcAddress(
-                    module,
-                    s!("SetWindowCompositionAttribute"),
-                ) {
-                    type SetWindowCompositionAttributeFn =
-                        unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> i32;
-                    let call: SetWindowCompositionAttributeFn = std::mem::transmute(raw);
-                    let _ = call(hwnd, &mut data);
+            if let Err(error) = DwmExtendFrameIntoClientArea(hwnd, &margins) {
+                crate::startup::log(format!("flutter_acrylic Acrylic frame extension failed: {error}"));
+            }
+            let dark_flag = BOOL(if dark { 1 } else { 0 });
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark_flag as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&dark_flag) as u32,
+            );
+            const DWMWA_CAPTION_COLOR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(35);
+            const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
+            let no_caption_color: u32 = 0xFFFF_FFFE;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CAPTION_COLOR,
+                &no_caption_color as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&no_caption_color) as u32,
+            );
+            let acrylic_backdrop: i32 = 3; // DWMSBT_TRANSIENTWINDOW / Desktop Acrylic
+            let result = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                &acrylic_backdrop as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&acrylic_backdrop) as u32,
+            );
+            crate::startup::log(format!(
+                "flutter_acrylic DWM Desktop Acrylic result: accepted={}, build={build}",
+                result.is_ok()
+            ));
+            if result.is_err() {
+                if let Some(set_attr) = set_composition {
+                    let mut acrylic_fallback = AccentPolicy {
+                        accent_state: 4,
+                        accent_flags: 2,
+                        gradient_color,
+                        animation_id: 0,
+                    };
+                    data.data = &mut acrylic_fallback as *mut _ as *mut core::ffi::c_void;
+                    let accepted = set_attr(hwnd, &mut data).as_bool();
+                    crate::startup::log(format!(
+                        "flutter_acrylic DWM rejected Desktop Acrylic; AccentPolicy fallback accepted={accepted}"
+                    ));
                 }
             }
+        } else {
+            // Clear any Acrylic system backdrop left by a previous selection,
+            // then restore non-negative frame margins before AccentPolicy.
+            const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
+            let no_backdrop: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                &no_backdrop as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&no_backdrop) as u32,
+            );
+            let margins = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 1 };
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+
+            // The plugin uses the five ACCENT_STATE numeric values directly.
+            // On pre-1803 Windows 10 Acrylic gracefully maps to Aero.
+            let accent_state = mode.accent_policy_state(build);
+            let mut policy = AccentPolicy {
+                accent_state,
+                accent_flags: 2,
+                gradient_color,
+                animation_id: 0,
+            };
+            data.data = &mut policy as *mut _ as *mut core::ffi::c_void;
+            if let Some(set_attr) = set_composition {
+                let accepted = set_attr(hwnd, &mut data).as_bool();
+                crate::startup::log(format!(
+                    "flutter_acrylic AccentPolicy result: mode={mode:?}, state={accent_state}, accepted={accepted}, build={build}"
+                ));
+            } else {
+                crate::startup::log("flutter_acrylic fallback unavailable: SetWindowCompositionAttribute export not found");
+            }
         }
+
+        // Keep Win11 corner preference independent from the selected effect.
         let pref = match corners {
             crate::settings::CornerStyle::Default => DWMWCP_DEFAULT,
             crate::settings::CornerStyle::Rounded => DWMWCP_ROUND,
@@ -710,47 +1279,81 @@ pub fn apply_window_appearance(
             std::mem::size_of_val(&pref) as u32,
         );
     }
-}
 
-pub fn send_to_bluetooth(_paths: &[PathBuf]) -> Result<(), String> {
-    std::process::Command::new("fsquirt.exe")
-        .arg("-send")
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Could not open Bluetooth File Transfer: {e}"))
+    // Reassert MyExplorer's custom client-drawn titlebar after every effect
+    // pass; the Flutter plugin's HWND-level composition does not own caption UI.
+    enforce_custom_titlebar(hwnd);
+    if maximized {
+        // Correct a maximized viewport that was created before the subclass
+        // was attached, and reassert the current monitor's taskbar-safe bounds.
+        apply_maximized_work_area(hwnd);
+    }
 }
 
 pub fn create_desktop_shortcuts(paths: &[PathBuf]) -> Result<usize, String> {
+    use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+
     if paths.is_empty() {
         return Ok(0);
     }
-    // Pass targets as distinct process arguments (no string interpolation of
-    // user paths into PowerShell code) and let WScript.Shell create .lnk files.
-    let script = r#"$ErrorActionPreference='Stop'; $desk=[Environment]::GetFolderPath('Desktop'); $ws=New-Object -ComObject WScript.Shell; foreach($target in $args){ if([string]::IsNullOrWhiteSpace($target)){continue}; $name=[IO.Path]::GetFileName($target.TrimEnd('\','/')); if([string]::IsNullOrWhiteSpace($name)){$name='Shortcut'}; $out=Join-Path $desk ($name+'.lnk'); $n=2; while(Test-Path -LiteralPath $out){$out=Join-Path $desk (('{0} ({1}).lnk' -f $name,$n));$n++}; $sc=$ws.CreateShortcut($out); $sc.TargetPath=$target; $sc.WorkingDirectory=[IO.Path]::GetDirectoryName($target); $sc.Save() }"#;
-    let mut cmd = std::process::Command::new("powershell.exe");
-    cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        script,
-    ]);
-    for path in paths {
-        cmd.arg(path);
+    let desktop = dirs::desktop_dir()
+        .ok_or_else(|| crate::i18n::t("Could not locate the Desktop folder").to_string())?;
+    if !desktop.is_dir() {
+        return Err(format!("Desktop folder does not exist: {}", desktop.display()));
     }
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Could not start the shortcut creator: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            format!("Shortcut creation exited with {}", output.status)
-        } else {
-            stderr
-        });
+    init_com_for_thread();
+    unsafe {
+        let mut created = 0;
+        for target in paths {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
+                .map_err(|error| {
+                    format!(
+                        "Could not create shortcut for {}: {error}",
+                        target.display()
+                    )
+                })?;
+            let target_wide = wide(target.as_os_str());
+            link.SetPath(PCWSTR(target_wide.as_ptr()))
+                .map_err(|error| {
+                    format!(
+                        "Could not set shortcut target {}: {error}",
+                        target.display()
+                    )
+                })?;
+            if let Some(parent) = target.parent() {
+                let parent_wide = wide(parent.as_os_str());
+                link.SetWorkingDirectory(PCWSTR(parent_wide.as_ptr()))
+                    .map_err(|error| {
+                        format!(
+                            "Could not set shortcut folder {}: {error}",
+                            target.display()
+                        )
+                    })?;
+            }
+            let persist: IPersistFile = link.cast().map_err(|error| {
+                format!("Could not save shortcut for {}: {error}", target.display())
+            })?;
+
+            let base = target.file_name().unwrap_or(std::ffi::OsStr::new("Shortcut"));
+            let mut filename = base.to_os_string();
+            filename.push(".lnk");
+            let mut output = desktop.join(&filename);
+            let mut suffix = 2u32;
+            while output.exists() {
+                filename = base.to_os_string();
+                filename.push(format!(" ({suffix}).lnk"));
+                output = desktop.join(&filename);
+                suffix += 1;
+            }
+            let output_wide = wide(output.as_os_str());
+            persist
+                .Save(PCWSTR(output_wide.as_ptr()), true)
+                .map_err(|error| format!("Could not save shortcut {}: {error}", output.display()))?;
+            created += 1;
+        }
+        Ok(created)
     }
-    Ok(paths.len())
 }
 
 pub fn has_native_context_menu() -> bool {
@@ -1052,8 +1655,91 @@ pub fn is_external_location(path: &Path) -> bool {
     }
 }
 
+/// Keeps the UI thread in an OLE-enabled STA for native shell drag-and-drop.
+pub struct OleStaGuard {
+    initialized: bool,
+}
+
+impl Drop for OleStaGuard {
+    fn drop(&mut self) {
+        if self.initialized {
+            unsafe { windows::Win32::System::Ole::OleUninitialize() };
+        }
+    }
+}
+
+pub fn initialize_ole_sta() -> OleStaGuard {
+    match unsafe { windows::Win32::System::Ole::OleInitialize(None) } {
+        Ok(()) => OleStaGuard { initialized: true },
+        Err(error) => {
+            crate::startup::log(format!("OLE STA initialization failed: {error}"));
+            OleStaGuard { initialized: false }
+        }
+    }
+}
+
 pub fn has_native_drag() -> bool {
     true
+}
+
+/// Returns true only while the user is dragging with the primary button down
+/// and the global cursor has crossed the top-level MyExplorer window bounds.
+/// This avoids relying on egui pointer coordinates after WM_MOUSELEAVE.
+pub fn primary_button_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    unsafe { GetAsyncKeyState(0x01) < 0 }
+}
+
+/// Distance from a stored egui client-space position to the current global
+/// mouse cursor. Unlike egui's latest pointer event, this remains current after
+/// WM_MOUSELEAVE while the user is still holding the left button.
+pub fn cursor_distance_from_client(start: egui::Pos2, pixels_per_point: f32) -> Option<f32> {
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let raw_hwnd = MAIN_HWND.load(Ordering::Relaxed);
+    if raw_hwnd == 0 {
+        return None;
+    }
+    let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+    unsafe {
+        let mut origin = POINT { x: 0, y: 0 };
+        let mut cursor = POINT::default();
+        if !ClientToScreen(hwnd, &mut origin).as_bool() || GetCursorPos(&mut cursor).is_err() {
+            return None;
+        }
+        let scale = pixels_per_point.max(0.1);
+        let current = egui::pos2(
+            (cursor.x - origin.x) as f32 / scale,
+            (cursor.y - origin.y) as f32 / scale,
+        );
+        Some(current.distance(start))
+    }
+}
+
+pub fn should_start_native_drag() -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+
+    let raw_hwnd = MAIN_HWND.load(Ordering::Relaxed);
+    if raw_hwnd == 0 {
+        return false;
+    }
+    let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+    unsafe {
+        let mut point = POINT::default();
+        let mut bounds = RECT::default();
+        if GetCursorPos(&mut point).is_err() || GetWindowRect(hwnd, &mut bounds).is_err() {
+            return false;
+        }
+        let left_button_down = GetAsyncKeyState(0x01) < 0;
+        let outside = point.x < bounds.left
+            || point.x >= bounds.right
+            || point.y < bounds.top
+            || point.y >= bounds.bottom;
+        left_button_down && outside
+    }
 }
 
 /// Hands a drag that left the window over to Windows (OLE drag and drop,
@@ -1061,174 +1747,88 @@ pub fn has_native_drag() -> bool {
 /// windows accept the files. Blocks until the drop; returns true if the
 /// target accepted it.
 pub fn start_native_drag(paths: &[PathBuf]) -> bool {
-    use std::sync::atomic::AtomicU32;
-    use windows::core::{GUID, HRESULT, IUnknown_Vtbl, Interface, BOOL};
-    use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP};
-    use windows::Win32::System::Com::IDataObject;
-    use windows::Win32::System::Ole::{
-        IDropSource, IDropSource_Vtbl, OleInitialize, OleUninitialize, DROPEFFECT, DROPEFFECT_COPY,
-        DROPEFFECT_LINK, DROPEFFECT_MOVE,
-    };
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{CoTaskMemFree, IDataObject};
+    use windows::Win32::System::Ole::{OleInitialize, OleUninitialize, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHCreateDataObject, SHDoDragDrop};
+    use windows::Win32::UI::Shell::{
+        BHID_DataObject, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHParseDisplayName,
+    };
 
-    const DRAGDROP_S_USEDEFAULTCURSORS: HRESULT = HRESULT(0x0004_0100_u32 as i32);
-
-    #[repr(C)]
-    struct ShellDropSource {
-        vtable: *const IDropSource_Vtbl,
-        ref_count: AtomicU32,
-    }
-
-    #[repr(C)]
-    struct ShellDropSourceVtbl {
-        base__: IUnknown_Vtbl,
-        query_continue_drag: usize,
-        give_feedback: unsafe extern "system" fn(*mut core::ffi::c_void, DROPEFFECT) -> HRESULT,
-    }
-
-    const _: () = assert!(
-        std::mem::size_of::<ShellDropSourceVtbl>() == std::mem::size_of::<IDropSource_Vtbl>()
-    );
-
-    unsafe extern "system" fn shell_drop_source_query_interface(
-        this: *mut core::ffi::c_void,
-        iid: *const GUID,
-        out: *mut *mut core::ffi::c_void,
-    ) -> HRESULT {
-        if out.is_null() {
-            return windows::Win32::Foundation::E_POINTER;
-        }
-        unsafe {
-            if iid.is_null() {
-                *out = std::ptr::null_mut();
-                return windows::Win32::Foundation::E_INVALIDARG;
-            }
-            let target = &*iid;
-            if *target == IDropSource::IID || *target == windows::core::IUnknown::IID {
-                *out = this;
-                shell_drop_source_add_ref(this);
-                windows::Win32::Foundation::S_OK
-            } else {
-                *out = std::ptr::null_mut();
-                windows::Win32::Foundation::E_NOINTERFACE
-            }
-        }
-    }
-
-    unsafe extern "system" fn shell_drop_source_add_ref(this: *mut core::ffi::c_void) -> u32 {
-        unsafe {
-            let obj = &*(this as *const ShellDropSource);
-            obj.ref_count.fetch_add(1, Ordering::Relaxed) + 1
-        }
-    }
-
-    unsafe extern "system" fn shell_drop_source_release(this: *mut core::ffi::c_void) -> u32 {
-        unsafe {
-            let obj = &*(this as *const ShellDropSource);
-            let prev = obj.ref_count.fetch_sub(1, Ordering::AcqRel);
-            if prev == 1 {
-                let _ = Box::from_raw(this as *mut ShellDropSource);
-                0
-            } else {
-                prev - 1
-            }
-        }
-    }
-
-    unsafe extern "system" fn shell_drop_source_query_continue_drag(
-        _this: *mut core::ffi::c_void,
-        fescapepressed: BOOL,
-        grfkeystate: u32,
-    ) -> HRESULT {
-        if fescapepressed.as_bool() {
-            return DRAGDROP_S_CANCEL;
-        }
-        // Left mouse button (MK_LBUTTON = 0x0001) released -> complete drop.
-        if (grfkeystate & 0x0001) == 0 {
-            return DRAGDROP_S_DROP;
-        }
-        windows::Win32::Foundation::S_OK
-    }
-
-    unsafe extern "system" fn shell_drop_source_give_feedback(
-        _this: *mut core::ffi::c_void,
-        _dweffect: DROPEFFECT,
-    ) -> HRESULT {
-        DRAGDROP_S_USEDEFAULTCURSORS
-    }
-
-    static DROP_SOURCE_VTABLE: std::sync::OnceLock<ShellDropSourceVtbl> =
-        std::sync::OnceLock::new();
-    let drop_source_vtable = DROP_SOURCE_VTABLE.get_or_init(|| ShellDropSourceVtbl {
-        base__: IUnknown_Vtbl {
-            QueryInterface: shell_drop_source_query_interface,
-            AddRef: shell_drop_source_add_ref,
-            Release: shell_drop_source_release,
-        },
-        query_continue_drag: shell_drop_source_query_continue_drag as usize,
-        give_feedback: shell_drop_source_give_feedback,
-    });
+    if paths.is_empty() { return false; }
+    let raw = MAIN_HWND.load(Ordering::Relaxed);
+    if raw == 0 { return false; }
+    let owner = HWND(raw as *mut core::ffi::c_void);
 
     unsafe {
-        if OleInitialize(None).is_err() {
-            return false;
-        }
+        if OleInitialize(None).is_err() { return false; }
         struct OleGuard;
         impl Drop for OleGuard {
-            fn drop(&mut self) {
-                unsafe { OleUninitialize() };
-            }
+            fn drop(&mut self) { unsafe { OleUninitialize() }; }
         }
         let _ole_guard = OleGuard;
 
-        let pidls: Vec<*mut ITEMIDLIST> = paths
-            .iter()
-            .filter_map(|p| {
-                std::fs::canonicalize(p)
-                    .ok()
-                    .or_else(|| Some(p.clone()))
-                    .map(|canon| ILCreateFromPathW(&HSTRING::from(canon.as_os_str())))
-            })
-            .filter(|p| !p.is_null())
-            .collect();
-        if pidls.is_empty() {
+        // Resolve filesystem paths to PIDLs and ask the Shell to build its own
+        // canonical IDataObject through BHID_DataObject. This is the same
+        // transfer path used by Windows Shell item arrays and avoids a custom
+        // hand-written IDropSource vtable or a partial CF_HDROP-only object.
+        let mut pidls: Vec<*const ITEMIDLIST> = Vec::with_capacity(paths.len());
+        let mut allocated: Vec<*mut ITEMIDLIST> = Vec::with_capacity(paths.len());
+        for path in paths {
+            let wide = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<_>>();
+            let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+            if SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut pidl, 0, None).is_ok() && !pidl.is_null() {
+                pidls.push(pidl as *const ITEMIDLIST);
+                allocated.push(pidl);
+            }
+        }
+        if pidls.len() != paths.len() {
+            crate::startup::log(format!("Shell drag could resolve only {} of {} source paths", pidls.len(), paths.len()));
+            for pidl in allocated {
+                CoTaskMemFree(Some(pidl as *const core::ffi::c_void));
+            }
             return false;
         }
-        struct PidlGuard(Vec<*mut ITEMIDLIST>);
-        impl Drop for PidlGuard {
-            fn drop(&mut self) {
-                for pidl in self.0.drain(..) {
-                    unsafe { ILFree(Some(pidl as *const ITEMIDLIST)) };
-                }
-            }
+        if pidls.is_empty() { return false; }
+        let array_result = SHCreateShellItemArrayFromIDLists(&pidls);
+        for pidl in allocated {
+            CoTaskMemFree(Some(pidl as *const core::ffi::c_void));
         }
-        let pidls = PidlGuard(pidls);
-
-        let consts: Vec<*const ITEMIDLIST> = pidls.0.iter().map(|p| *p as *const ITEMIDLIST).collect();
-        let data: windows::core::Result<IDataObject> =
-            SHCreateDataObject(None, Some(&consts), None::<&IDataObject>);
-        let drop_ptr = Box::into_raw(Box::new(ShellDropSource {
-            vtable: drop_source_vtable as *const ShellDropSourceVtbl as *const IDropSource_Vtbl,
-            ref_count: AtomicU32::new(1),
-        }));
-        let drop_source: IDropSource = IDropSource::from_raw(drop_ptr as *mut core::ffi::c_void);
-        let hwnd = MAIN_HWND.load(Ordering::Relaxed);
-        let owner = (hwnd != 0).then_some(HWND(hwnd as *mut core::ffi::c_void));
-
-        let allowed_effects = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
-        let res = match data {
-            Ok(d) => {
-                // Ensure cursor position is initialized before modal OLE drag loop.
-                let mut pt = POINT::default();
-                let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
-                SHDoDragDrop(owner, &d, Some(&drop_source), allowed_effects)
+        let array = match array_result {
+            Ok(array) => array,
+            Err(error) => {
+                crate::startup::log(format!("Shell drag item-array creation failed: {error}"));
+                return false;
             }
-            Err(e) => Err(e),
+        };
+        let data: IDataObject = match array.BindToHandler(None, &BHID_DataObject) {
+            Ok(data) => data,
+            Err(error) => {
+                crate::startup::log(format!("Shell drag IDataObject binding failed: {error}"));
+                return false;
+            }
         };
 
-        drop(drop_source);
-        matches!(res, Ok(effect) if effect.0 != 0)
+        // Release egui's mouse capture before handing the pointer to OLE. The
+        // Shell supplies the standard file drag image and hand/copy/move
+        // feedback, and uses the current modifier keys to choose the effect.
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+        let allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+        match SHDoDragDrop(Some(owner), &data, None, allowed) {
+            Ok(effect) => {
+                let accepted = effect.0 & allowed.0 != 0;
+                crate::startup::log(format!(
+                    "Shell drag finished: effect=0x{:X}, accepted={}, items={}",
+                    effect.0, accepted, paths.len()
+                ));
+                accepted
+            }
+            Err(error) => {
+                crate::startup::log(format!("Shell SHDoDragDrop failed: {error}"));
+                false
+            }
+        }
     }
 }
 
@@ -1544,22 +2144,43 @@ pub fn default_file_manager_exe() -> Option<PathBuf> {
 }
 
 fn apply_this_pc_keys(root: HKEY, launch_this_pc: &str, best_effort: bool) -> Result<(), String> {
-    let desktop_cmd = format!(r"{THIS_PC_DESKTOP_CLSID}\shell\open\command");
-    let win_e_cmd = format!(r"{THIS_PC_WIN_E_CLSID}\shell\opennewwindow\command");
+    let desktop_shell = format!(r"{THIS_PC_DESKTOP_CLSID}\shell");
+    let desktop_open_verb = format!(r"{desktop_shell}\open");
+    let desktop_new_verb = format!(r"{desktop_shell}\opennewwindow");
+    let desktop_cmd = format!(r"{desktop_open_verb}\command");
+    let desktop_new_cmd = format!(r"{desktop_new_verb}\command");
 
-    let r1 = set_with_backup(root, &desktop_cmd, None, launch_this_pc);
-    // Remove DelegateExecute so the Windows shell executes `command` instead of
-    // handing "This PC" off to stock Explorer's internal namespace delegate.
-    let r2 = delete_with_backup(root, &desktop_cmd, Some("DelegateExecute"));
+    let win_e_shell = format!(r"{THIS_PC_WIN_E_CLSID}\shell");
+    let win_e_open_verb = format!(r"{win_e_shell}\open");
+    let win_e_new_verb = format!(r"{win_e_shell}\opennewwindow");
+    let win_e_open_cmd = format!(r"{win_e_open_verb}\command");
+    let win_e_new_cmd = format!(r"{win_e_new_verb}\command");
 
-    let r3 = set_with_backup(root, &win_e_cmd, None, launch_this_pc);
-    let r4 = delete_with_backup(root, &win_e_cmd, Some("DelegateExecute"));
-
-    if !best_effort {
-        r1?;
-        r2?;
-        r3?;
-        r4?;
+    // Register an explicit default verb as well as both open forms. Some
+    // Windows builds enter the This PC namespace through `open`, others use
+    // `opennewwindow` (the Win+E activation CLSID). Back up every touched
+    // value so Restore Windows Explorer can put the exact previous state back.
+    let entries: [(&str, Option<&str>, &str); 14] = [
+        (&desktop_shell, None, "open"),
+        (&desktop_open_verb, None, "Open in MyExplorer"),
+        (&desktop_cmd, None, launch_this_pc),
+        (&desktop_cmd, Some("DelegateExecute"), ""),
+        (&desktop_new_verb, None, "Open in new MyExplorer window"),
+        (&desktop_new_cmd, None, launch_this_pc),
+        (&desktop_new_cmd, Some("DelegateExecute"), ""),
+        (&win_e_shell, None, "opennewwindow"),
+        (&win_e_open_verb, None, "Open in MyExplorer"),
+        (&win_e_open_cmd, None, launch_this_pc),
+        (&win_e_open_cmd, Some("DelegateExecute"), ""),
+        (&win_e_new_verb, None, "Open in new MyExplorer window"),
+        (&win_e_new_cmd, None, launch_this_pc),
+        (&win_e_new_cmd, Some("DelegateExecute"), ""),
+    ];
+    for (subkey, name, value) in entries {
+        let result = set_with_backup(root, subkey, name, value);
+        if !best_effort {
+            result?;
+        }
     }
     Ok(())
 }
@@ -1594,7 +2215,10 @@ pub fn set_default_file_manager_in(exe: &Path, scope: DefaultScope) -> Result<()
     // folders (Control Panel...) are handed back to Explorer by the app.
     let folder = r"Software\Classes\Folder\shell\open\command";
     set_with_backup(root, folder, None, &open)?;
-    let _ = delete_with_backup(root, folder, Some("DelegateExecute"));
+    set_with_backup(root, folder, Some("DelegateExecute"), "")?;
+    let folder_explore = r"Software\Classes\Folder\shell\explore\command";
+    set_with_backup(root, folder_explore, None, &open)?;
+    set_with_backup(root, folder_explore, Some("DelegateExecute"), "")?;
 
     // "This PC" desktop icon ({20D04FE0-3AEA-1069-A2D8-08002B30309D}) + Win+E ({52205fd8-5dfb-447d-801a-d0b52f2e83e1}).
     // In HKLM, built-in CLSID keys may be locked by TrustedInstaller; apply to
@@ -1607,9 +2231,9 @@ pub fn set_default_file_manager_in(exe: &Path, scope: DefaultScope) -> Result<()
         DefaultScope::Machine => {
             let _ = apply_this_pc_keys(root, &launch_this_pc, true);
             let hkcu = root_of(DefaultScope::User);
-            let desktop_cmd = format!(r"{THIS_PC_DESKTOP_CLSID}\shell\open\command");
-            let _ = set_with_backup(hkcu, &desktop_cmd, None, &launch_this_pc);
-            let _ = delete_with_backup(hkcu, &desktop_cmd, Some("DelegateExecute"));
+            // Also install the current user's This PC overrides.  HKLM
+            // namespace CLSID keys are protected on some Windows builds.
+            apply_this_pc_keys(hkcu, &launch_this_pc, false)?;
         }
     }
     notify_assoc_changed();
