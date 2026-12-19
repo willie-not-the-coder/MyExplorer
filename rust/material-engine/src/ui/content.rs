@@ -564,14 +564,26 @@ fn handle_item(app: &mut App, ui: &Ui, resp: &Response, idx: u32, o: &Opts) {
         }
     }
     if resp.drag_started_by(egui::PointerButton::Primary)
-        && app.drag_candidate.is_none()
         && !matches!(app.tabs[ti].loc, Location::RecycleBin | Location::ThisPc | Location::Archive { .. })
         && !app.tabs[ti].entries[idx as usize].is_virtual()
     {
-        if !app.tabs[ti].is_selected(idx) {
-            app.tabs[ti].select_only(idx);
-        }
-        let payload = DragPayload { paths: app.tabs[ti].selected_paths() };
+        let candidate = app
+            .drag_candidate
+            .take()
+            .filter(|candidate| candidate.tab_id == app.tabs[ti].id && candidate.source_index == idx);
+        let payload = if let Some(candidate) = candidate {
+            if candidate.select_source_on_start {
+                app.tabs[ti].select_only(idx);
+            }
+            candidate.payload
+        } else {
+            if !app.tabs[ti].is_selected(idx) {
+                app.tabs[ti].select_only(idx);
+            }
+            DragPayload {
+                paths: app.tabs[ti].selected_paths(),
+            }
+        };
         if !payload.paths.is_empty() {
             app.drag_out_pending = Some(payload.clone());
             egui::DragAndDrop::set_payload(ui.ctx(), payload);

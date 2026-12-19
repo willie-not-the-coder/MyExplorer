@@ -8,7 +8,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
-use windows::core::{s, BOOL, HSTRING, PCWSTR};
+use windows::core::{s, BOOL, HSTRING, Interface, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BI_RGB, BITMAP, BITMAPINFO,
@@ -582,9 +582,15 @@ pub fn init_com_for_thread() {
         let mut state = c.borrow_mut();
         if !state.attempted {
             state.attempted = true;
-            match unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) } {
-                Ok(()) => state.initialized = true,
-                Err(error) => crate::startup::log(format!("COM apartment initialization failed: {error}")),
+            let result =
+                unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+            if result.is_ok() {
+                state.initialized = true;
+            } else {
+                crate::startup::log(format!(
+                    "COM apartment initialization failed: {}",
+                    result.message()
+                ));
             }
         }
     });
