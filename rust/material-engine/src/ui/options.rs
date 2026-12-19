@@ -809,7 +809,7 @@ fn updates(app: &mut App, ui: &mut Ui) {
     use crate::updater::{self, State};
     let p = app.pal;
     group(ui, t("Updates"));
-    note(ui, &format!("{} {} · github.com/{}", t("Current version"), updater::current_version(), updater::REPO));
+    note(ui, &format!("{} {}", t("Current version"), updater::current_version()));
     ui.add_space(4.0);
     switch(ui, t("Check for updates automatically"), &mut app.s.update_check, false);
     switch(ui, t("Include pre-releases"), &mut app.s.update_prereleases, false);
