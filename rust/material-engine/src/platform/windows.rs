@@ -38,6 +38,57 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
+/// Keep DWM on the live window surface and invalidate any cached iconic
+/// preview after an effect/swapchain transition so taskbar thumbnails refresh.
+fn configure_live_taskbar_preview(hwnd: HWND, invalidate_cache: bool) {
+    use windows::Win32::Graphics::Dwm::{
+        DwmInvalidateIconicBitmaps, DwmSetWindowAttribute,
+        DWMWA_FORCE_ICONIC_REPRESENTATION, DWMWA_HAS_ICONIC_BITMAP,
+    };
+    use windows::Win32::Graphics::Gdi::{RedrawWindow, RDW_INVALIDATE};
+
+    unsafe {
+        let live_preview = BOOL(0);
+        for attribute in [DWMWA_FORCE_ICONIC_REPRESENTATION, DWMWA_HAS_ICONIC_BITMAP] {
+            if let Err(error) = DwmSetWindowAttribute(
+                hwnd,
+                attribute,
+                &live_preview as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&live_preview) as u32,
+            ) {
+                crate::startup::log(format!("DWM live taskbar preview setting failed: {error}"));
+            }
+        }
+        if invalidate_cache {
+            if let Err(error) = DwmInvalidateIconicBitmaps(hwnd) {
+                crate::startup::log(format!(
+                    "DWM taskbar preview cache invalidation failed: {error}"
+                ));
+            }
+        }
+        if !RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE).as_bool() {
+            crate::startup::log("window invalidation failed after changing its taskbar preview");
+        }
+    }
+}
+
+#[cfg(test)]
+mod rounded_region_tests {
+    use super::rounded_region_diameter;
+
+    #[test]
+    fn scales_corner_region_with_monitor_dpi() {
+        assert_eq!(rounded_region_diameter(500, 300, 96), Some(20));
+        assert_eq!(rounded_region_diameter(500, 300, 144), Some(30));
+    }
+
+    #[test]
+    fn clamps_corner_region_to_small_window_size() {
+        assert_eq!(rounded_region_diameter(30, 12, 144), Some(12));
+        assert_eq!(rounded_region_diameter(1, 12, 96), None);
+    }
+}
+
 /// Eframe creates this window without decorations and MyExplorer paints its
 /// own caption controls. Reassert the borderless style after DWM backdrop,
 /// transparency and window-state changes; Windows can restore native caption
@@ -932,6 +983,87 @@ pub fn semibold_font_candidates(choice: crate::settings::FontFamilyChoice) -> Ve
 // Native shell context menu ("Show more options")
 
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+static ROUNDED_WINDOW_REQUESTED: AtomicBool = AtomicBool::new(false);
+static LEGACY_WINDOW_REGION_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+const WINDOW_CORNER_RADIUS_DIP: i32 = 10;
+
+fn rounded_region_diameter(width: i32, height: i32, dpi: u32) -> Option<i32> {
+    let max_radius = width.min(height) / 2;
+    if max_radius < 1 {
+        return None;
+    }
+    let radius = ((WINDOW_CORNER_RADIUS_DIP * dpi.max(96) as i32 + 48) / 96)
+        .clamp(1, max_radius);
+    Some(radius * 2)
+}
+
+fn dpi_for_window(hwnd: HWND) -> u32 {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+
+    type GetDpiForWindowFn = unsafe extern "system" fn(HWND) -> u32;
+    unsafe {
+        let user32 = HSTRING::from("user32.dll");
+        GetModuleHandleW(PCWSTR(user32.as_ptr()))
+            .ok()
+            .and_then(|module| GetProcAddress(module, s!("GetDpiForWindow")))
+            .map(|proc| std::mem::transmute::<_, GetDpiForWindowFn>(proc)(hwnd))
+            .filter(|dpi| *dpi > 0)
+            .unwrap_or(96)
+    }
+}
+
+/// Windows 10 has no DWM corner preference. Use a DPI-scaled HWND region only
+/// for an explicitly rounded, restored window; Windows 11 keeps native DWM
+/// corners and maximized windows retain their full rectangular work area.
+fn update_legacy_window_region(hwnd: HWND) {
+    use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, HGDIOBJ};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed, SetWindowRgn};
+
+    if windows_build_number() >= 22_000 {
+        return;
+    }
+
+    let should_round = ROUNDED_WINDOW_REQUESTED.load(Ordering::Relaxed)
+        && !unsafe { IsZoomed(hwnd).as_bool() };
+    if !should_round {
+        if LEGACY_WINDOW_REGION_ACTIVE.load(Ordering::Relaxed) {
+            if unsafe { SetWindowRgn(hwnd, None, true) } != 0 {
+                LEGACY_WINDOW_REGION_ACTIVE.store(false, Ordering::Relaxed);
+            } else {
+                crate::startup::log("failed to clear rounded HWND region");
+            }
+        }
+        return;
+    }
+
+    let mut bounds = windows::Win32::Foundation::RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut bounds) }.is_err() {
+        crate::startup::log("failed to read window bounds for rounded HWND region");
+        return;
+    }
+    let width = bounds.right - bounds.left;
+    let height = bounds.bottom - bounds.top;
+    let dpi = dpi_for_window(hwnd);
+    let Some(diameter) = rounded_region_diameter(width, height, dpi) else {
+        return;
+    };
+    let region = unsafe { CreateRoundRectRgn(0, 0, width, height, diameter, diameter) };
+    if region.0.is_null() {
+        crate::startup::log("CreateRoundRectRgn failed");
+        return;
+    }
+
+    if unsafe { SetWindowRgn(hwnd, Some(region), true) } != 0 {
+        // SetWindowRgn transfers ownership of the HRGN on success.
+        LEGACY_WINDOW_REGION_ACTIVE.store(true, Ordering::Relaxed);
+    } else {
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ(region.0));
+        }
+        crate::startup::log("SetWindowRgn failed to apply rounded HWND region");
+    }
+}
 
 /// Correct the native maximize rectangle for a borderless window. Removing
 /// WS_CAPTION also removes the default non-client work-area adjustment, so
@@ -947,7 +1079,9 @@ unsafe extern "system" fn main_window_work_area_subclass(
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{MINMAXINFO, WM_GETMINMAXINFO};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MINMAXINFO, WM_DPICHANGED, WM_GETMINMAXINFO, WM_SIZE,
+    };
     use windows::Win32::UI::Shell::DefSubclassProc;
 
     // Let the original window procedure initialize its tracking values first,
@@ -976,6 +1110,9 @@ unsafe extern "system" fn main_window_work_area_subclass(
             // message through DefSubclassProc above.
             return windows::Win32::Foundation::LRESULT(0);
         }
+    }
+    if message == WM_SIZE || message == WM_DPICHANGED {
+        update_legacy_window_region(hwnd);
     }
 
     result
@@ -1051,6 +1188,7 @@ pub fn sync_window_state(maximized: bool) {
     if maximized {
         apply_maximized_work_area(hwnd);
     }
+    update_legacy_window_region(hwnd);
 }
 
 pub fn set_main_window(hwnd: isize) {
@@ -1064,20 +1202,7 @@ pub fn set_main_window(hwnd: isize) {
     enforce_custom_titlebar(h);
     install_main_window_work_area_subclass(h);
     unsafe {
-        // Keep taskbar hover previews on DWM's live window surface instead of
-        // an iconic bitmap, which can remain black or stale after a swapchain
-        // transparency transition.
-        let live_preview = BOOL(0);
-        for attribute in [DWMWINDOWATTRIBUTE(7), DWMWINDOWATTRIBUTE(10)] {
-            if let Err(error) = DwmSetWindowAttribute(
-                h,
-                attribute,
-                &live_preview as *const _ as *const core::ffi::c_void,
-                std::mem::size_of_val(&live_preview) as u32,
-            ) {
-                crate::startup::log(format!("DWM live taskbar preview setting failed: {error}"));
-            }
-        }
+        configure_live_taskbar_preview(h, false);
         // Native corner preferences are supported on Windows 11 and later.
         if windows_build_number() >= 22_000 {
             let pref = DWMWCP_ROUND;
@@ -1129,6 +1254,10 @@ pub fn apply_window_effect(
     let hwnd = HWND(raw as *mut core::ffi::c_void);
     let build = windows_build_number();
     let mode = effect.mode;
+    ROUNDED_WINDOW_REQUESTED.store(
+        corners == crate::settings::CornerStyle::Rounded,
+        Ordering::Relaxed,
+    );
     crate::startup::log(format!(
         "flutter_acrylic v0.0.1 effect apply: HWND=0x{raw:X}, mode={mode:?}, dark={dark}, build={build}, maximized={maximized}"
     ));
@@ -1222,6 +1351,8 @@ pub fn apply_window_effect(
             std::mem::size_of_val(&pref) as u32,
         );
     }
+    update_legacy_window_region(hwnd);
+    configure_live_taskbar_preview(hwnd, true);
 
     // Reassert MyExplorer's custom client-drawn titlebar after every effect
     // pass; the Flutter plugin's HWND-level composition does not own caption UI.
