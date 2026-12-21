@@ -78,8 +78,8 @@ mod rounded_region_tests {
 
     #[test]
     fn scales_corner_region_with_monitor_dpi() {
-        assert_eq!(rounded_region_diameter(500, 300, 96), Some(20));
-        assert_eq!(rounded_region_diameter(500, 300, 144), Some(30));
+        assert_eq!(rounded_region_diameter(500, 300, 96), Some(24));
+        assert_eq!(rounded_region_diameter(500, 300, 144), Some(36));
     }
 
     #[test]
