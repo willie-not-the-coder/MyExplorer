@@ -1429,9 +1429,6 @@ pub fn apply_window_effect(
             std::mem::size_of_val(&pref) as u32,
         );
     }
-    update_legacy_window_region(hwnd);
-    configure_live_taskbar_preview(hwnd, true);
-
     // Reassert MyExplorer's custom client-drawn titlebar after every effect
     // pass; the Flutter plugin's HWND-level composition does not own caption UI.
     enforce_custom_titlebar(hwnd);
@@ -1440,6 +1437,10 @@ pub fn apply_window_effect(
         // was attached, and reassert the current monitor's taskbar-safe bounds.
         apply_maximized_work_area(hwnd);
     }
+    // Apply the shape after the frame recalculation above. Setting it earlier
+    // lets the non-client frame refresh restore square edges over the region.
+    update_legacy_window_region(hwnd);
+    configure_live_taskbar_preview(hwnd, true);
 }
 
 pub fn create_desktop_shortcuts(paths: &[PathBuf]) -> Result<usize, String> {
