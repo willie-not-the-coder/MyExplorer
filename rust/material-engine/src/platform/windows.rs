@@ -74,7 +74,7 @@ fn configure_live_taskbar_preview(hwnd: HWND, invalidate_cache: bool) {
 
 #[cfg(test)]
 mod rounded_region_tests {
-    use super::rounded_region_diameter;
+    use super::{legacy_window_region_shape, rounded_region_diameter};
 
     #[test]
     fn scales_corner_region_with_monitor_dpi() {
@@ -86,6 +86,21 @@ mod rounded_region_tests {
     fn clamps_corner_region_to_small_window_size() {
         assert_eq!(rounded_region_diameter(30, 12, 144), Some(12));
         assert_eq!(rounded_region_diameter(1, 12, 96), None);
+    }
+
+    #[test]
+    fn applies_legacy_region_only_when_rounded_and_windowed() {
+        assert!(legacy_window_region_shape(false, false, 500, 300, 96).is_none());
+        assert!(legacy_window_region_shape(true, true, 500, 300, 96).is_none());
+        assert_eq!(
+            legacy_window_region_shape(true, false, 500, 300, 96),
+            Some(super::LegacyWindowRegion {
+                width: 500,
+                height: 300,
+                dpi: 96,
+                diameter: 24,
+            })
+        );
     }
 }
 
@@ -984,9 +999,19 @@ pub fn semibold_font_candidates(choice: crate::settings::FontFamilyChoice) -> Ve
 
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 static ROUNDED_WINDOW_REQUESTED: AtomicBool = AtomicBool::new(false);
-static LEGACY_WINDOW_REGION_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-const WINDOW_CORNER_RADIUS_DIP: i32 = 10;
+const WINDOW_CORNER_RADIUS_DIP: i32 = 12;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LegacyWindowRegion {
+    width: i32,
+    height: i32,
+    dpi: u32,
+    diameter: i32,
+}
+
+static LEGACY_WINDOW_REGION: std::sync::Mutex<Option<LegacyWindowRegion>> =
+    std::sync::Mutex::new(None);
 
 fn rounded_region_diameter(width: i32, height: i32, dpi: u32) -> Option<i32> {
     let max_radius = width.min(height) / 2;
@@ -996,6 +1021,25 @@ fn rounded_region_diameter(width: i32, height: i32, dpi: u32) -> Option<i32> {
     let radius = ((WINDOW_CORNER_RADIUS_DIP * dpi.max(96) as i32 + 48) / 96)
         .clamp(1, max_radius);
     Some(radius * 2)
+}
+
+fn legacy_window_region_shape(
+    rounded: bool,
+    maximized: bool,
+    width: i32,
+    height: i32,
+    dpi: u32,
+) -> Option<LegacyWindowRegion> {
+    if !rounded || maximized {
+        return None;
+    }
+    let diameter = rounded_region_diameter(width, height, dpi)?;
+    Some(LegacyWindowRegion {
+        width,
+        height,
+        dpi,
+        diameter,
+    })
 }
 
 fn dpi_for_window(hwnd: HWND) -> u32 {
@@ -1026,44 +1070,76 @@ fn update_legacy_window_region(hwnd: HWND) {
         return;
     }
 
-    let should_round = ROUNDED_WINDOW_REQUESTED.load(Ordering::Relaxed)
-        && !unsafe { IsZoomed(hwnd).as_bool() };
-    if !should_round {
-        if LEGACY_WINDOW_REGION_ACTIVE.load(Ordering::Relaxed) {
-            if unsafe { SetWindowRgn(hwnd, None, true) } != 0 {
-                LEGACY_WINDOW_REGION_ACTIVE.store(false, Ordering::Relaxed);
+    let desired = if ROUNDED_WINDOW_REQUESTED.load(Ordering::Relaxed)
+        && !unsafe { IsZoomed(hwnd).as_bool() }
+    {
+        let mut bounds = windows::Win32::Foundation::RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut bounds) }.is_err() {
+            crate::startup::log("failed to read window bounds for rounded HWND region");
+            return;
+        }
+        let width = bounds.right - bounds.left;
+        let height = bounds.bottom - bounds.top;
+        let dpi = dpi_for_window(hwnd);
+        legacy_window_region_shape(true, false, width, height, dpi)
+    } else {
+        None
+    };
+
+    let mut current = LEGACY_WINDOW_REGION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *current == desired {
+        return;
+    }
+
+    // Set this before SetWindowRgn: Windows synchronously sends
+    // WM_WINDOWPOSCHANGED, which re-enters this function.
+    let previous = *current;
+    *current = desired;
+    drop(current);
+
+    let applied = match desired {
+        Some(shape) => {
+            let region = unsafe {
+                CreateRoundRectRgn(
+                    0,
+                    0,
+                    shape.width,
+                    shape.height,
+                    shape.diameter,
+                    shape.diameter,
+                )
+            };
+            if region.0.is_null() {
+                crate::startup::log("CreateRoundRectRgn failed");
+                false
+            } else if unsafe { SetWindowRgn(hwnd, Some(region), true) } != 0 {
+                // SetWindowRgn owns the region after success.
+                true
             } else {
-                crate::startup::log("failed to clear rounded HWND region");
+                unsafe {
+                    let _ = DeleteObject(HGDIOBJ(region.0));
+                }
+                crate::startup::log("SetWindowRgn failed to apply rounded HWND region");
+                false
             }
         }
-        return;
-    }
-
-    let mut bounds = windows::Win32::Foundation::RECT::default();
-    if unsafe { GetWindowRect(hwnd, &mut bounds) }.is_err() {
-        crate::startup::log("failed to read window bounds for rounded HWND region");
-        return;
-    }
-    let width = bounds.right - bounds.left;
-    let height = bounds.bottom - bounds.top;
-    let dpi = dpi_for_window(hwnd);
-    let Some(diameter) = rounded_region_diameter(width, height, dpi) else {
-        return;
-    };
-    let region = unsafe { CreateRoundRectRgn(0, 0, width, height, diameter, diameter) };
-    if region.0.is_null() {
-        crate::startup::log("CreateRoundRectRgn failed");
-        return;
-    }
-
-    if unsafe { SetWindowRgn(hwnd, Some(region), true) } != 0 {
-        // SetWindowRgn transfers ownership of the HRGN on success.
-        LEGACY_WINDOW_REGION_ACTIVE.store(true, Ordering::Relaxed);
-    } else {
-        unsafe {
-            let _ = DeleteObject(HGDIOBJ(region.0));
+        None if previous.is_some() => {
+            if unsafe { SetWindowRgn(hwnd, None, true) } != 0 {
+                true
+            } else {
+                crate::startup::log("failed to clear rounded HWND region");
+                false
+            }
         }
-        crate::startup::log("SetWindowRgn failed to apply rounded HWND region");
+        None => true,
+    };
+
+    if !applied {
+        *LEGACY_WINDOW_REGION
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = previous;
     }
 }
 
@@ -1082,7 +1158,7 @@ unsafe extern "system" fn main_window_work_area_subclass(
         GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        MINMAXINFO, WM_DPICHANGED, WM_GETMINMAXINFO, WM_SIZE,
+        MINMAXINFO, WM_DPICHANGED, WM_GETMINMAXINFO, WM_SIZE, WM_WINDOWPOSCHANGED,
     };
     use windows::Win32::UI::Shell::DefSubclassProc;
 
@@ -1113,7 +1189,7 @@ unsafe extern "system" fn main_window_work_area_subclass(
             return windows::Win32::Foundation::LRESULT(0);
         }
     }
-    if message == WM_SIZE || message == WM_DPICHANGED {
+    if message == WM_SIZE || message == WM_DPICHANGED || message == WM_WINDOWPOSCHANGED {
         update_legacy_window_region(hwnd);
     }
 

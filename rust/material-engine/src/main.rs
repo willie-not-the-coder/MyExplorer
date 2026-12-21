@@ -522,7 +522,8 @@ impl eframe::App for Shell {
         // AccentPolicy modes expose the HWND surface, so give the entire
         // window a stronger client-drawn edge against both light and dark
         // backdrops. Keep this above dialogs and the launch cover.
-        if app.pal.window_surface == egui::Color32::TRANSPARENT {
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        if !maximized && app.pal.window_surface == egui::Color32::TRANSPARENT {
             let border_rect = ctx.content_rect().shrink(0.75);
             let border_radius = ui::theme::corner_radius(app.s.corner_style, 12);
             let border_layer = egui::LayerId::new(
