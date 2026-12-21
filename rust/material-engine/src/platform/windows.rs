@@ -1017,8 +1017,10 @@ fn dpi_for_window(hwnd: HWND) -> u32 {
 /// for an explicitly rounded, restored window; Windows 11 keeps native DWM
 /// corners and maximized windows retain their full rectangular work area.
 fn update_legacy_window_region(hwnd: HWND) {
-    use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, HGDIOBJ};
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed, SetWindowRgn};
+    use windows::Win32::Graphics::Gdi::{
+        CreateRoundRectRgn, DeleteObject, HGDIOBJ, SetWindowRgn,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed};
 
     if windows_build_number() >= 22_000 {
         return;
@@ -1196,7 +1198,7 @@ pub fn set_main_window(hwnd: isize) {
     // Borderless window: ask DWM for Windows 11 rounded corners and the
     // native drop shadow (errors are ignored on older Windows versions).
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     };
     let h = HWND(hwnd as *mut core::ffi::c_void);
     enforce_custom_titlebar(h);
