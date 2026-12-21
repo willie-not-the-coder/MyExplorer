@@ -102,6 +102,13 @@ mod rounded_region_tests {
             })
         );
     }
+
+    #[test]
+    fn region_covers_exclusive_right_and_bottom_edges() {
+        assert_eq!(legacy_region_bounds(500, 300), Some((501, 301)));
+        assert_eq!(legacy_region_bounds(0, 300), None);
+        assert_eq!(legacy_region_bounds(i32::MAX, 300), None);
+    }
 }
 
 /// Eframe creates this window without decorations and MyExplorer paints its
@@ -1023,6 +1030,13 @@ fn rounded_region_diameter(width: i32, height: i32, dpi: u32) -> Option<i32> {
     Some(radius * 2)
 }
 
+fn legacy_region_bounds(width: i32, height: i32) -> Option<(i32, i32)> {
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    Some((width.checked_add(1)?, height.checked_add(1)?))
+}
+
 fn legacy_window_region_shape(
     rounded: bool,
     maximized: bool,
@@ -1101,27 +1115,25 @@ fn update_legacy_window_region(hwnd: HWND) {
 
     let applied = match desired {
         Some(shape) => {
-            let region = unsafe {
-                CreateRoundRectRgn(
-                    0,
-                    0,
-                    shape.width,
-                    shape.height,
-                    shape.diameter,
-                    shape.diameter,
-                )
-            };
-            if region.0.is_null() {
-                crate::startup::log("CreateRoundRectRgn failed");
-                false
-            } else if unsafe { SetWindowRgn(hwnd, Some(region), true) } != 0 {
-                // SetWindowRgn owns the region after success.
-                true
-            } else {
-                unsafe {
-                    let _ = DeleteObject(HGDIOBJ(region.0));
+            if let Some((right, bottom)) = legacy_region_bounds(shape.width, shape.height) {
+                let region = unsafe {
+                    CreateRoundRectRgn(0, 0, right, bottom, shape.diameter, shape.diameter)
+                };
+                if region.0.is_null() {
+                    crate::startup::log("CreateRoundRectRgn failed");
+                    false
+                } else if unsafe { SetWindowRgn(hwnd, Some(region), true) } != 0 {
+                    // SetWindowRgn owns the region after success.
+                    true
+                } else {
+                    unsafe {
+                        let _ = DeleteObject(HGDIOBJ(region.0));
+                    }
+                    crate::startup::log("SetWindowRgn failed to apply rounded HWND region");
+                    false
                 }
-                crate::startup::log("SetWindowRgn failed to apply rounded HWND region");
+            } else {
+                crate::startup::log("rounded HWND region dimensions are out of range");
                 false
             }
         }
