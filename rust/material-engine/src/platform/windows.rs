@@ -74,7 +74,7 @@ fn configure_live_taskbar_preview(hwnd: HWND, invalidate_cache: bool) {
 
 #[cfg(test)]
 mod rounded_region_tests {
-    use super::{legacy_window_region_shape, rounded_region_diameter};
+    use super::{legacy_region_bounds, legacy_window_region_shape, rounded_region_diameter};
 
     #[test]
     fn scales_corner_region_with_monitor_dpi() {
