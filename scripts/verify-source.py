@@ -486,8 +486,8 @@ require("SHParseDisplayName" in windows and "SHCreateShellItemArrayFromIDLists(&
         "Native shell drag does not initialize OLE STA and invoke the Shell-owned IDataObject drag helper")
 require("app.mark_active_directory_dirty()" in main_rs and "effect.0 & allowed.0 != 0" in windows,
         "Native OLE drop result does not refresh the source view after a successful move/copy")
-require("CursorIcon::PointingHand" in read("rust/material-engine/src/ui/dialogs.rs") and
-        "CursorIcon::PointingHand" in app,
+require("CursorIcon::Grabbing" in read("rust/material-engine/src/ui/dialogs.rs") and
+        "CursorIcon::Grabbing" in app,
         "In-app file drag feedback is missing the hand cursor")
 require("pub fn primary_button_down() -> bool {\n    false" in unix and "pub fn should_start_native_drag() -> bool {\n    false" in unix,
         "Non-Windows native drag/button-state fallbacks are missing")
@@ -599,7 +599,7 @@ require("cursor_distance_from_client(candidate.start, ctx.pixels_per_point())" i
 require("SHCreateShellItemArrayFromIDLists(&pidls)" in windows and
         "BindToHandler(None, &BHID_DataObject)" in windows and
         "SHDoDragDrop(Some(owner), &data, None, allowed)" in windows and
-        "CursorIcon::PointingHand" in read("rust/material-engine/src/ui/dialogs.rs"),
+        "CursorIcon::Grabbing" in read("rust/material-engine/src/ui/dialogs.rs"),
         "Shell-native file drag or its hand-cursor feedback is missing")
 require("clipboard_sequence_matches(clip.sequence, current_sequence)" in app and
         "CF_HDROP clipboard write failed; keeping an in-process fallback" in app and
@@ -896,6 +896,13 @@ require("MEMORY_BUDGET: usize = 256 * 1024 * 1024" in read("rust/material-engine
         "MAX_CACHED: usize = 30_000" in read("rust/material-engine/src/folderthumbs.rs") and
         "MAX_THUMBS: i64 = 100_000" in db,
         "Thumbnail memory, pending-work or persistent-cache ceilings are not bounded for Patch26")
+
+require("platform::is_windows_11_or_later()" in main_rs and
+        "Do not fake the outer window silhouette there" in main_rs,
+        "Windows 10 native-effect outline is not suppressed (would draw rounded corners inside the HWND)")
+require("CursorIcon::Grabbing" in app and
+        "CursorIcon::Grabbing" in read("rust/material-engine/src/ui/dialogs.rs"),
+        "Active file drag does not use the stock-style grabbing hand cursor")
 
 if errors:
     print("MyExplorer Rust source verification: FAILED")

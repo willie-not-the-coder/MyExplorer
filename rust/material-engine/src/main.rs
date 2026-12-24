@@ -523,7 +523,16 @@ impl eframe::App for Shell {
         // window a stronger client-drawn edge against both light and dark
         // backdrops. Keep this above dialogs and the launch cover.
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        if !maximized && app.pal.window_surface == egui::Color32::TRANSPARENT {
+        // Windows 10 has no documented DWM outer-corner preference. A
+        // client-painted rounded outline on its rectangular HWND creates the
+        // conspicuous "drawn-in" corner arcs users reported for every native
+        // AccentPolicy effect. Do not fake the outer window silhouette there:
+        // keep the effect surface clean and let Windows 10 retain square HWND
+        // bounds. Windows 11 gets its antialiased outer corners from DWM.
+        if !maximized
+            && app.pal.window_surface == egui::Color32::TRANSPARENT
+            && platform::is_windows_11_or_later()
+        {
             let border_rect = ctx.content_rect().shrink(0.75);
             let border_radius = ui::theme::corner_radius(app.s.corner_style, 12);
             let border_layer = egui::LayerId::new(
