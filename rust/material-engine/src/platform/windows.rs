@@ -42,10 +42,12 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
 /// preview after an effect/swapchain transition so taskbar thumbnails refresh.
 fn configure_live_taskbar_preview(hwnd: HWND, invalidate_cache: bool) {
     use windows::Win32::Graphics::Dwm::{
-        DwmInvalidateIconicBitmaps, DwmSetWindowAttribute,
+        DwmFlush, DwmInvalidateIconicBitmaps, DwmSetWindowAttribute,
         DWMWA_FORCE_ICONIC_REPRESENTATION, DWMWA_HAS_ICONIC_BITMAP,
     };
-    use windows::Win32::Graphics::Gdi::{RedrawWindow, RDW_INVALIDATE};
+    use windows::Win32::Graphics::Gdi::{
+        RedrawWindow, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
+    };
 
     unsafe {
         let live_preview = BOOL(0);
@@ -66,48 +68,50 @@ fn configure_live_taskbar_preview(hwnd: HWND, invalidate_cache: bool) {
                 ));
             }
         }
-        if !RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE).as_bool() {
-            crate::startup::log("window invalidation failed after changing its taskbar preview");
+        // Keep the ordinary live DWM thumbnail path. A forced iconic bitmap
+        // would require us to own a second renderer/snapshot pipeline and can
+        // easily freeze or black out a GPU-backed eframe window. Complete the
+        // client + non-client repaint before asking DWM to sample the new
+        // AccentPolicy/swapchain composition.
+        let repaint = RedrawWindow(
+            Some(hwnd),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        );
+        if !repaint.as_bool() {
+            crate::startup::log("synchronous window repaint failed after changing taskbar preview composition");
+        }
+        if let Err(error) = DwmFlush() {
+            crate::startup::log(format!("DWM composition flush after taskbar preview refresh failed: {error}"));
         }
     }
 }
 
 #[cfg(test)]
-mod rounded_region_tests {
-    use super::{legacy_region_bounds, legacy_window_region_shape, rounded_region_diameter};
+mod native_corner_tests {
+    use super::{corner_style_from_value, native_corner_preference_value, stored_corner_style_value};
+    use crate::settings::CornerStyle;
 
     #[test]
-    fn scales_corner_region_with_monitor_dpi() {
-        assert_eq!(rounded_region_diameter(500, 300, 96), Some(24));
-        assert_eq!(rounded_region_diameter(500, 300, 144), Some(36));
+    fn corner_styles_map_to_the_documented_dwm_values() {
+        assert_eq!(native_corner_preference_value(CornerStyle::Default), 0);
+        assert_eq!(native_corner_preference_value(CornerStyle::Square), 1);
+        assert_eq!(native_corner_preference_value(CornerStyle::Rounded), 2);
     }
 
     #[test]
-    fn clamps_corner_region_to_small_window_size() {
-        assert_eq!(rounded_region_diameter(30, 12, 144), Some(12));
-        assert_eq!(rounded_region_diameter(1, 12, 96), None);
+    fn all_corner_preferences_are_valid_dwm_enum_values() {
+        for style in [CornerStyle::Default, CornerStyle::Square, CornerStyle::Rounded] {
+            assert!(native_corner_preference_value(style) <= 2);
+        }
     }
 
     #[test]
-    fn applies_legacy_region_only_when_rounded_and_windowed() {
-        assert!(legacy_window_region_shape(false, false, 500, 300, 96).is_none());
-        assert!(legacy_window_region_shape(true, true, 500, 300, 96).is_none());
-        assert_eq!(
-            legacy_window_region_shape(true, false, 500, 300, 96),
-            Some(super::LegacyWindowRegion {
-                width: 500,
-                height: 300,
-                dpi: 96,
-                diameter: 24,
-            })
-        );
-    }
-
-    #[test]
-    fn region_covers_exclusive_right_and_bottom_edges() {
-        assert_eq!(legacy_region_bounds(500, 300), Some((501, 301)));
-        assert_eq!(legacy_region_bounds(0, 300), None);
-        assert_eq!(legacy_region_bounds(i32::MAX, 300), None);
+    fn persisted_corner_style_round_trips_without_swapping_square_and_rounded() {
+        for style in [CornerStyle::Default, CornerStyle::Rounded, CornerStyle::Square] {
+            assert_eq!(corner_style_from_value(stored_corner_style_value(style)), style);
+        }
     }
 }
 
@@ -1005,154 +1009,79 @@ pub fn semibold_font_candidates(choice: crate::settings::FontFamilyChoice) -> Ve
 // Native shell context menu ("Show more options")
 
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
-static ROUNDED_WINDOW_REQUESTED: AtomicBool = AtomicBool::new(false);
+static WINDOW_CORNER_STYLE: AtomicIsize = AtomicIsize::new(0);
+static NATIVE_CORNER_FAILURE_REPORTED: AtomicBool = AtomicBool::new(false);
 
-const WINDOW_CORNER_RADIUS_DIP: i32 = 12;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct LegacyWindowRegion {
-    width: i32,
-    height: i32,
-    dpi: u32,
-    diameter: i32,
-}
-
-static LEGACY_WINDOW_REGION: std::sync::Mutex<Option<LegacyWindowRegion>> =
-    std::sync::Mutex::new(None);
-
-fn rounded_region_diameter(width: i32, height: i32, dpi: u32) -> Option<i32> {
-    let max_radius = width.min(height) / 2;
-    if max_radius < 1 {
-        return None;
-    }
-    let radius = ((WINDOW_CORNER_RADIUS_DIP * dpi.max(96) as i32 + 48) / 96)
-        .clamp(1, max_radius);
-    Some(radius * 2)
-}
-
-fn legacy_region_bounds(width: i32, height: i32) -> Option<(i32, i32)> {
-    if width <= 0 || height <= 0 {
-        return None;
-    }
-    Some((width.checked_add(1)?, height.checked_add(1)?))
-}
-
-fn legacy_window_region_shape(
-    rounded: bool,
-    maximized: bool,
-    width: i32,
-    height: i32,
-    dpi: u32,
-) -> Option<LegacyWindowRegion> {
-    if !rounded || maximized {
-        return None;
-    }
-    let diameter = rounded_region_diameter(width, height, dpi)?;
-    Some(LegacyWindowRegion {
-        width,
-        height,
-        dpi,
-        diameter,
-    })
-}
-
-fn dpi_for_window(hwnd: HWND) -> u32 {
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-
-    type GetDpiForWindowFn = unsafe extern "system" fn(HWND) -> u32;
-    unsafe {
-        let user32 = HSTRING::from("user32.dll");
-        GetModuleHandleW(PCWSTR(user32.as_ptr()))
-            .ok()
-            .and_then(|module| GetProcAddress(module, s!("GetDpiForWindow")))
-            .map(|proc| std::mem::transmute::<_, GetDpiForWindowFn>(proc)(hwnd))
-            .filter(|dpi| *dpi > 0)
-            .unwrap_or(96)
+/// Convert the saved corner choice to the numeric DWM enum. Keeping the
+/// mapping independent of the Windows version lets us probe the API directly:
+/// a future servicing build may accept it even when its reported build number
+/// is unexpected.
+fn native_corner_preference_value(style: crate::settings::CornerStyle) -> u32 {
+    match style {
+        crate::settings::CornerStyle::Default => 0, // DWMWCP_DEFAULT
+        crate::settings::CornerStyle::Square => 1,  // DWMWCP_DONOTROUND
+        crate::settings::CornerStyle::Rounded => 2, // DWMWCP_ROUND
     }
 }
 
-/// Windows 10 has no DWM corner preference. Use a DPI-scaled HWND region only
-/// for an explicitly rounded, restored window; Windows 11 keeps native DWM
-/// corners and maximized windows retain their full rectangular work area.
-fn update_legacy_window_region(hwnd: HWND) {
-    use windows::Win32::Graphics::Gdi::{
-        CreateRoundRectRgn, DeleteObject, HGDIOBJ, SetWindowRgn,
+fn stored_corner_style_value(style: crate::settings::CornerStyle) -> isize {
+    match style {
+        crate::settings::CornerStyle::Default => 0,
+        crate::settings::CornerStyle::Rounded => 1,
+        crate::settings::CornerStyle::Square => 2,
+    }
+}
+
+fn corner_style_from_value(value: isize) -> crate::settings::CornerStyle {
+    match value {
+        1 => crate::settings::CornerStyle::Rounded,
+        2 => crate::settings::CornerStyle::Square,
+        _ => crate::settings::CornerStyle::Default,
+    }
+}
+
+/// Ask DWM to own the outer HWND corners. This is the antialiased native
+/// window-corner implementation supported by Windows 11 build 22000+. Probe
+/// the same DWM attribute on Windows 10 as well, so a compatible/backported
+/// implementation can accept it without relying on a version-string guess.
+/// Stock Windows 10 does not document this attribute and normally rejects it;
+/// in that case leave the HWND rectangular rather than using SetWindowRgn,
+/// whose binary clipping caused the jagged/cut-out pixels reported in Patch25.
+fn apply_native_corner_preference(
+    hwnd: HWND,
+    style: crate::settings::CornerStyle,
+) -> bool {
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE};
+
+    let preference = native_corner_preference_value(style);
+
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &preference as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&preference) as u32,
+        )
     };
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed};
-
-    if windows_build_number() >= 22_000 {
-        return;
-    }
-
-    let desired = if ROUNDED_WINDOW_REQUESTED.load(Ordering::Relaxed)
-        && !unsafe { IsZoomed(hwnd).as_bool() }
-    {
-        let mut bounds = windows::Win32::Foundation::RECT::default();
-        if unsafe { GetWindowRect(hwnd, &mut bounds) }.is_err() {
-            crate::startup::log("failed to read window bounds for rounded HWND region");
-            return;
-        }
-        let width = bounds.right - bounds.left;
-        let height = bounds.bottom - bounds.top;
-        let dpi = dpi_for_window(hwnd);
-        legacy_window_region_shape(true, false, width, height, dpi)
-    } else {
-        None
-    };
-
-    let mut current = LEGACY_WINDOW_REGION
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if *current == desired {
-        return;
-    }
-
-    // Set this before SetWindowRgn: Windows synchronously sends
-    // WM_WINDOWPOSCHANGED, which re-enters this function.
-    let previous = *current;
-    *current = desired;
-    drop(current);
-
-    let applied = match desired {
-        Some(shape) => {
-            if let Some((right, bottom)) = legacy_region_bounds(shape.width, shape.height) {
-                let region = unsafe {
-                    CreateRoundRectRgn(0, 0, right, bottom, shape.diameter, shape.diameter)
-                };
-                if region.0.is_null() {
-                    crate::startup::log("CreateRoundRectRgn failed");
-                    false
-                } else if unsafe { SetWindowRgn(hwnd, Some(region), true) } != 0 {
-                    // SetWindowRgn owns the region after success.
-                    true
-                } else {
-                    unsafe {
-                        let _ = DeleteObject(HGDIOBJ(region.0));
-                    }
-                    crate::startup::log("SetWindowRgn failed to apply rounded HWND region");
-                    false
-                }
-            } else {
-                crate::startup::log("rounded HWND region dimensions are out of range");
-                false
+    match result {
+        Ok(()) => true,
+        Err(error) => {
+            // DWM_E_INVALIDARG is expected on stock Windows 10 (the API is
+            // documented from Windows 11 build 22000). Log the unsupported
+            // path once; do not flood the startup log as the window is resized.
+            if !NATIVE_CORNER_FAILURE_REPORTED.swap(true, Ordering::Relaxed) {
+                crate::startup::log(format!(
+                    "native DWM window-corner preference unavailable for {style:?}: {error}; using un-clipped HWND fallback"
+                ));
             }
+            false
         }
-        None if previous.is_some() => {
-            if unsafe { SetWindowRgn(hwnd, None, true) } != 0 {
-                true
-            } else {
-                crate::startup::log("failed to clear rounded HWND region");
-                false
-            }
-        }
-        None => true,
-    };
-
-    if !applied {
-        *LEGACY_WINDOW_REGION
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = previous;
     }
+}
+
+fn apply_stored_native_corner_preference(hwnd: HWND) {
+    let style = corner_style_from_value(WINDOW_CORNER_STYLE.load(Ordering::Relaxed));
+    let _ = apply_native_corner_preference(hwnd, style);
 }
 
 /// Correct the native maximize rectangle for a borderless window. Removing
@@ -1201,10 +1130,6 @@ unsafe extern "system" fn main_window_work_area_subclass(
             return windows::Win32::Foundation::LRESULT(0);
         }
     }
-    if message == WM_SIZE || message == WM_DPICHANGED || message == WM_WINDOWPOSCHANGED {
-        update_legacy_window_region(hwnd);
-    }
-
     result
 }
 
@@ -1278,32 +1203,20 @@ pub fn sync_window_state(maximized: bool) {
     if maximized {
         apply_maximized_work_area(hwnd);
     }
-    update_legacy_window_region(hwnd);
+    apply_stored_native_corner_preference(hwnd);
 }
 
 pub fn set_main_window(hwnd: isize) {
     MAIN_HWND.store(hwnd, Ordering::Relaxed);
-    // Borderless window: ask DWM for Windows 11 rounded corners and the
-    // native drop shadow (errors are ignored on older Windows versions).
-    use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    };
     let h = HWND(hwnd as *mut core::ffi::c_void);
     enforce_custom_titlebar(h);
     install_main_window_work_area_subclass(h);
-    unsafe {
-        configure_live_taskbar_preview(h, false);
-        // Native corner preferences are supported on Windows 11 and later.
-        if windows_build_number() >= 22_000 {
-            let pref = DWMWCP_ROUND;
-            let _ = DwmSetWindowAttribute(
-                h,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                &pref as *const _ as *const core::ffi::c_void,
-                std::mem::size_of_val(&pref) as u32,
-            );
-        }
-    }
+    configure_live_taskbar_preview(h, false);
+
+    // The settings profile is applied during the first themed frame. Until
+    // then request DWM's system default and do not install a binary region.
+    WINDOW_CORNER_STYLE.store(0, Ordering::Relaxed);
+    let _ = apply_native_corner_preference(h, crate::settings::CornerStyle::Default);
 }
 
 /// True when the current MyExplorer HWND has no native caption/system-menu controls.
@@ -1331,10 +1244,7 @@ pub fn apply_window_effect(
     corners: crate::settings::CornerStyle,
     maximized: bool,
 ) {
-    use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_WINDOW_CORNER_PREFERENCE,
-        DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND,
-    };
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 
     let raw = MAIN_HWND.load(Ordering::Relaxed);
@@ -1344,10 +1254,7 @@ pub fn apply_window_effect(
     let hwnd = HWND(raw as *mut core::ffi::c_void);
     let build = windows_build_number();
     let mode = effect.mode;
-    ROUNDED_WINDOW_REQUESTED.store(
-        corners == crate::settings::CornerStyle::Rounded,
-        Ordering::Relaxed,
-    );
+    WINDOW_CORNER_STYLE.store(stored_corner_style_value(corners), Ordering::Relaxed);
     crate::startup::log(format!(
         "flutter_acrylic v0.0.1 effect apply: HWND=0x{raw:X}, mode={mode:?}, dark={dark}, build={build}, maximized={maximized}"
     ));
@@ -1428,30 +1335,19 @@ pub fn apply_window_effect(
             crate::startup::log("flutter_acrylic AccentPolicy unavailable: SetWindowCompositionAttribute export not found");
         }
 
-        // Keep Win11 corner preference independent from the selected effect.
-        let pref = match corners {
-            crate::settings::CornerStyle::Default => DWMWCP_DEFAULT,
-            crate::settings::CornerStyle::Rounded => DWMWCP_ROUND,
-            crate::settings::CornerStyle::Square => DWMWCP_DONOTROUND,
-        };
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &pref as *const _ as *const core::ffi::c_void,
-            std::mem::size_of_val(&pref) as u32,
-        );
     }
     // Reassert MyExplorer's custom client-drawn titlebar after every effect
     // pass; the Flutter plugin's HWND-level composition does not own caption UI.
     enforce_custom_titlebar(hwnd);
+    let _ = apply_native_corner_preference(hwnd, corners);
     if maximized {
         // Correct a maximized viewport that was created before the subclass
         // was attached, and reassert the current monitor's taskbar-safe bounds.
         apply_maximized_work_area(hwnd);
     }
-    // Apply the shape after the frame recalculation above. Setting it earlier
-    // lets the non-client frame refresh restore square edges over the region.
-    update_legacy_window_region(hwnd);
+    // Reassert DWM's native preference after the custom frame is recalculated.
+    // Stock Windows 10 rejects this Windows 11 API, so keep its window bounds
+    // clean and rectangular instead of restoring an aliased region clip.
     configure_live_taskbar_preview(hwnd, true);
 }
 

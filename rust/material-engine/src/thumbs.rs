@@ -3,7 +3,7 @@
 //! * The UI asks for thumbnails of *visible* items only, every frame.
 //! * Requests go on a LIFO stack so what is on screen right now is served
 //!   first even while scrolling quickly through thousands of photos.
-//! * Workers (one per core) check the SQLite cache (QOI blobs keyed by
+//! * A small bounded worker pool checks the SQLite cache (QOI blobs keyed by
 //!   path + mtime + size) before decoding.
 //! * Textures are uploaded straight from the workers and kept in an LRU
 //!   bounded by GPU memory.
@@ -18,8 +18,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 pub const THUMB_SIZE: u32 = 256;
-const MEMORY_BUDGET: usize = 400 * 1024 * 1024;
-const MAX_PENDING: usize = 4000;
+const MEMORY_BUDGET: usize = 256 * 1024 * 1024;
+const MAX_PENDING: usize = 1600;
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum ThumbKey {
@@ -97,8 +97,8 @@ fn inner() -> &'static Inner {
         let threads = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4)
-            .saturating_sub(1)
-            .clamp(2, 8);
+            .saturating_sub(2)
+            .clamp(2, 4);
         for i in 0..threads {
             std::thread::Builder::new()
                 .name(format!("thumb-{i}"))

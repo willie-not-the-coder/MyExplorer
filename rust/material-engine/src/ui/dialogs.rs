@@ -1085,5 +1085,5 @@ pub fn drag_ghost(app: &App, ctx: &egui::Context) {
     let Some(_payload) = app.drag_out_pending.as_ref().or_else(|| egui_payload.as_deref()) else {
         return;
     };
-    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
 }

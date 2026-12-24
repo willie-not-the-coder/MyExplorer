@@ -2324,7 +2324,7 @@ impl App {
         }
         self.drag_out_pending = Some(candidate.payload.clone());
         egui::DragAndDrop::set_payload(ctx, candidate.payload);
-        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         ctx.request_repaint();
     }
 

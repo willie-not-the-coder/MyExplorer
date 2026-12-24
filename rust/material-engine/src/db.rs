@@ -484,7 +484,7 @@ fn writer_loop(mut conn: Connection, rx: Receiver<DbCmd>) {
 
 /// Keeps the thumbnail cache bounded (oldest accessed entries are evicted).
 fn prune_thumbs(conn: &Connection) {
-    const MAX_THUMBS: i64 = 150_000;
+    const MAX_THUMBS: i64 = 100_000;
     let count: i64 = conn
         .query_row("SELECT COUNT(*) FROM thumbs", [], |r| r.get(0))
         .unwrap_or(0);

@@ -271,7 +271,7 @@ require("pub enum WindowEffectMode" in settings and
         "Appearance does not expose the six requested modes with separate Dark/Light profiles")
 require("SetWindowCompositionAttribute" in windows and "GetProcAddress" in windows and
         "attribute: 19" in windows and "MAIN_HWND.load(Ordering::Relaxed)" in windows and
-        "flutter_acrylic effect apply: HWND=0x" in windows,
+        "flutter_acrylic v0.0.1 effect apply: HWND=0x" in windows,
         "Flutter Acrylic AccentPolicy is not dynamically resolved and applied to MyExplorer's HWND")
 require(not (ROOT / "third_party/blur-engine-reference").exists() and
         "ExplorerBlurMica.dll" not in installer and "register.cmd" not in installer,
@@ -313,7 +313,7 @@ require("App::new: begin" in app and "first frame completed" in main_rs and
 require("last_appearance" in main_rs and "self.last_appearance != Some(appearance)" in main_rs,
         "Native window composition settings are still reapplied on every UI frame")
 require("s.dark_window_effect" in app and "s.light_window_effect" in app and
-        "let key = (dark, seed, effect, self.s.corner_style)" in app and
+        "let key = (dark, seed, self.s.accent, effect, self.s.corner_style)" in app and
         "self.theme_key == Some(key)" in app,
         "Theme cache omits the active Dark/Light Flutter Acrylic profile")
 require("window_handle_set" in main_rs and "window handle initialized" in main_rs,
@@ -486,9 +486,9 @@ require("SHParseDisplayName" in windows and "SHCreateShellItemArrayFromIDLists(&
         "Native shell drag does not initialize OLE STA and invoke the Shell-owned IDataObject drag helper")
 require("app.mark_active_directory_dirty()" in main_rs and "effect.0 & allowed.0 != 0" in windows,
         "Native OLE drop result does not refresh the source view after a successful move/copy")
-require("CursorIcon::Grabbing" in read("rust/material-engine/src/ui/dialogs.rs") and
-        "ICON_BACK_HAND" in read("rust/material-engine/src/ui/dialogs.rs"),
-        "In-app drag feedback is missing its grab cursor and hand symbol")
+require("CursorIcon::PointingHand" in read("rust/material-engine/src/ui/dialogs.rs") and
+        "CursorIcon::PointingHand" in app,
+        "In-app file drag feedback is missing the hand cursor")
 require("pub fn primary_button_down() -> bool {\n    false" in unix and "pub fn should_start_native_drag() -> bool {\n    false" in unix,
         "Non-Windows native drag/button-state fallbacks are missing")
 require("native_menu_pending.take()" in main_rs and
@@ -504,9 +504,10 @@ require("[0.0, 0.0, 0.0, 0.0]" in main_rs and
         "initial_effect.mode != settings::WindowEffectMode::Disabled" in main_rs and
         ".with_transparent(transparent_window)" in main_rs,
         "Window effect selection is not connected to the transparent native viewport")
-require("cxLeftWidth: -1" in windows and "cyBottomHeight: -1" in windows and
-        "SetWindowCompositionAttribute" in windows,
-        "DWM blur does not cover the full MyExplorer window client area")
+require("SetWindowCompositionAttribute" in windows and
+        "attribute: 19" in windows and "accent_state: mode.accent_policy_state(build)" in windows and
+        "let gradient_color =" in windows,
+        "Native AccentPolicy is not applied to the full MyExplorer HWND")
 require('t("Copy path")' in toolbar and 't("Paste path")' in toolbar and
         "ui.ctx().copy_text(current.to_string())" in toolbar and "clipboard.get_text()" in toolbar,
         "Path-bar context menu does not copy the current path or paste a path from the clipboard")
@@ -598,8 +599,8 @@ require("cursor_distance_from_client(candidate.start, ctx.pixels_per_point())" i
 require("SHCreateShellItemArrayFromIDLists(&pidls)" in windows and
         "BindToHandler(None, &BHID_DataObject)" in windows and
         "SHDoDragDrop(Some(owner), &data, None, allowed)" in windows and
-        "ICON_BACK_HAND" in read("rust/material-engine/src/ui/dialogs.rs"),
-        "Shell-native file drag or its back-of-hand drag indicator is missing")
+        "CursorIcon::PointingHand" in read("rust/material-engine/src/ui/dialogs.rs"),
+        "Shell-native file drag or its hand-cursor feedback is missing")
 require("clipboard_sequence_matches(clip.sequence, current_sequence)" in app and
         "CF_HDROP clipboard write failed; keeping an in-process fallback" in app and
         "external_clipboard_replacement_invalidates_cached_file_paths" in app,
@@ -661,8 +662,10 @@ require("fn enforce_custom_titlebar(hwnd: HWND)" in windows and
         "WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0" in windows and
         "let Ok(current) = GetWindowLongPtrW" not in windows,
         "Native caption and min/max button styles are not removed to prevent duplicate system caption controls")
-require("p.ribbon_surface" in read("rust/material-engine/src/ui/titlebar.rs") and "painter.rect_filled(r, radius, p.bg)" in read("rust/material-engine/src/ui/titlebar.rs"),
-        "Ribbon inactive transparency or Patch10 active-tab contrast is missing")
+require("p.ribbon_surface" in read("rust/material-engine/src/ui/titlebar.rs") and
+        "painter.rect_filled(selected, tab_radius, fill)" in read("rust/material-engine/src/ui/titlebar.rs") and
+        "theme::selected_tab_surface(&p)" in read("rust/material-engine/src/ui/titlebar.rs"),
+        "Ribbon inactive transparency or current active-tab contrast is missing")
 # Patch17: native file-paste recovery and built-in-only material rendering.
 require("GetAsyncKeyState(0x11)" in windows and
         "GetAsyncKeyState(0x56)" in windows and
@@ -742,8 +745,8 @@ require("unpremultiply_rgba" in settings and
         "unpremultiply_rgba([" in options,
         "Colors custom tint is not persisted with the correct unpremultiplied sRGBA channels")
 require("fn accent_policy_state" in settings and
-        "Acrylic if windows_build >= 17_134" in settings and
-        "uses_modern_dwm_acrylic" in settings and
+        "Acrylic if windows_build >= 17_134 => 4" in settings and
+        "Acrylic => 3" in settings and
         "WindowEffectMode::ALL" in options,
         "Flutter Acrylic Windows-build fallbacks or six effect choices are incomplete")
 require("pub fn window_effect(&self, dark: bool)" in settings and
@@ -751,10 +754,9 @@ require("pub fn window_effect(&self, dark: bool)" in settings and
         "existing_new_dark_and_light_profiles_are_never_overwritten" in settings,
         "Dark and Light profiles are not independently selected and persisted")
 require("AccentPolicy" in windows and "attribute: 19" in windows and
-        "accent_state: 0" in windows and "accent_state: 4" in windows and
-        "uses_modern_dwm_acrylic(build)" in windows and
+        "accent_state: mode.accent_policy_state(build)" in windows and
         "DWMWINDOWATTRIBUTE(38)" in windows,
-        "Flutter Acrylic AccentPolicy states or Windows 11 Desktop Acrylic path are incomplete")
+        "Flutter Acrylic AccentPolicy states or DWM backdrop reset path are incomplete")
 require("pub enum MaterialMode" not in settings and "pub struct SurfaceAppearance" not in settings and
         "pub transparency_percent" not in settings and
         "Slider::new(&mut appearance.transparency_percent" not in options and
@@ -765,12 +767,12 @@ require("fn migrate_legacy_material_settings" in settings and
         "old_glass_and_acrylic_profiles_map_to_flutter_effects" in settings and
         "existing_new_dark_and_light_profiles_are_never_overwritten" in settings,
         "Existing Patch20 settings are not safely migrated into Dark/Light effect profiles")
-require("DWMWINDOWATTRIBUTE(35)" in windows and
-        "DWMWINDOWATTRIBUTE(38)" in windows and
-        "DwmExtendFrameIntoClientArea" in windows and
-        "cxLeftWidth: -1" in windows,
-        "Windows 11 Desktop Acrylic backdrop does not configure caption color/frame extension")
-require("theme::apply_window_effect_surfaces(&mut self.pal, window_effect_active)" in app and
+require("DWMWINDOWATTRIBUTE(38)" in windows and
+        "DwmSetWindowAttribute(" in windows and
+        "no_backdrop" in windows and "SetWindowCompositionAttribute" in windows,
+        "AccentPolicy effect path does not clear stale DWM system-backdrop state")
+require("theme::apply_window_effect_surfaces(" in app and
+        "effect.mode" in app and
         "w.noninteractive.bg_fill = if window_effect_active { Color32::TRANSPARENT }" in theme and
         "window_effect_active" in theme,
         "Root client and window surfaces do not reveal the native effect")
@@ -784,9 +786,9 @@ require(not any(name in cargo_text for name in ("flutter", "dart", "mica")) and
         "Flutter/Dart plugin runtime files were copied into the native Rust application")
 # Patch22: exact Flutter Solid tint, safe maximize work-area handling, editable rename menu and popup legibility.
 require("pub fn flutter_acrylic_tint(dark: bool) -> [u8; 4]" in settings and
-        "[34, 34, 34, 204]" in settings and "[221, 221, 221, 34]" in settings and
-        "flutter_acrylic_dark_and_light_tints_match_the_donor_example" in settings,
-        "Original Flutter Acrylic Solid tint values are missing for Dark/Light profiles")
+        "[34, 34, 34, 204]" in settings and "[248, 248, 248, 34]" in settings and
+        "flutter_acrylic_tints_preserve_the_dark_default_and_whiten_light_mode" in settings,
+        "Current Flutter Acrylic Dark/Light tint values are missing")
 require("WindowEffectMode::Colors => solid" in windows and
         "WindowEffectMode::Solid" in windows and "| crate::settings::WindowEffectMode::Transparent" in windows and
         "let neutral_tint = crate::settings::flutter_acrylic_tint(dark)" in windows,
@@ -859,16 +861,41 @@ require("pub fn sync_window_state(maximized: bool)" in windows and
         "GetWindowRect(hwnd, &mut current).is_ok()" in windows and
         "current.left == work.left" in windows,
         "Window-state transitions still rebuild DWM effects or reposition an already taskbar-sized HWND")
-require("let popup_fill = if window_effect_active" in theme and
-        "Color32::BLACK, 0.12" in theme and "Color32::BLACK, 0.055" in theme and
-        "Color32::from_rgba_unmultiplied(tone.r(), tone.g(), tone.b(), 250)" in theme and "v.window_fill = popup_fill" in theme,
+require("pub fn popup_surface(p: &Palette) -> Color32" in theme and
+        "Color32::BLACK, 0.05" in theme and
+        "let alpha = if p.acrylic_popups { 218 } else { 255 }" in theme and
+        "Color32::from_rgba_unmultiplied(tone.r(), tone.g(), tone.b(), alpha)" in theme and
+        "v.window_fill = popup_surface(p)" in theme,
         "Effect-mode context menus do not use a darkened, near-opaque theme popup surface")
 
 titlebar_rs = read("rust/material-engine/src/ui/titlebar.rs")
-require("painter.rect_filled(r, radius, p.bg)" in titlebar_rs and
+require("painter.rect_filled(selected, tab_radius, fill)" in titlebar_rs and
+        "theme::selected_tab_surface(&p)" in titlebar_rs and
         "color.unwrap_or(p.on_surface_variant)" in titlebar_rs and
-        "theme::body(12.5), p.on_surface" in titlebar_rs,
-        "Ribbon active-tab fill, icon and text styling no longer match Patch13")
+        "theme::body(12.5), tab_fg" in titlebar_rs,
+        "Ribbon active-tab fill, icon and text styling no longer match the current titlebar")
+
+# Patch26: native DWM corners, clean unsupported-Windows-10 fallback, live taskbar refresh and bounded memory.
+require("fn native_corner_preference_value" in windows and
+        "fn stored_corner_style_value" in windows and
+        "fn apply_native_corner_preference" in windows and
+        "DWMWA_WINDOW_CORNER_PREFERENCE" in windows and
+        "NATIVE_CORNER_FAILURE_REPORTED" in windows and
+        "persisted_corner_style_round_trips_without_swapping_square_and_rounded" in windows and
+        "native_corner_preference_value(CornerStyle::Rounded), 2" in windows and
+        not re.search(r"\bSetWindowRgn\s*\(", windows) and
+        not re.search(r"\bCreateRoundRectRgn\s*\(", windows),
+        "Native DWM corners or the non-aliased Windows 10 fallback policy regressed")
+require("DwmFlush()" in windows and "RDW_UPDATENOW" in windows and
+        "DWMWA_FORCE_ICONIC_REPRESENTATION" in windows and
+        "DWMWA_HAS_ICONIC_BITMAP" in windows,
+        "Taskbar preview no longer refreshes the native DWM live-composition path after effect changes")
+require("MEMORY_BUDGET: usize = 256 * 1024 * 1024" in read("rust/material-engine/src/thumbs.rs") and
+        "MAX_PENDING: usize = 1600" in read("rust/material-engine/src/thumbs.rs") and
+        ".clamp(2, 4)" in read("rust/material-engine/src/thumbs.rs") and
+        "MAX_CACHED: usize = 30_000" in read("rust/material-engine/src/folderthumbs.rs") and
+        "MAX_THUMBS: i64 = 100_000" in db,
+        "Thumbnail memory, pending-work or persistent-cache ceilings are not bounded for Patch26")
 
 if errors:
     print("MyExplorer Rust source verification: FAILED")

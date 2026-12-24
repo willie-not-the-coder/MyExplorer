@@ -15,8 +15,8 @@ use std::sync::OnceLock;
 
 /// Entries examined per folder (a huge folder must not stall the workers).
 const SCAN_LIMIT: usize = 2000;
-const MAX_CACHED: usize = 50_000;
-const MAX_PENDING: usize = 2000;
+const MAX_CACHED: usize = 30_000;
+const MAX_PENDING: usize = 1000;
 
 enum State {
     Pending(u64),
@@ -33,7 +33,7 @@ struct Inner {
 fn inner() -> &'static Inner {
     static I: OnceLock<Inner> = OnceLock::new();
     I.get_or_init(|| {
-        for i in 0..3 {
+        for i in 0..2 {
             std::thread::Builder::new()
                 .name(format!("folder-preview-{i}"))
                 .spawn(worker)
